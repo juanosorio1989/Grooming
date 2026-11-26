@@ -51,6 +51,12 @@ Integration tests (`testEnv`) read the `S3_*` values from `.env`, falling back
 to `http://localhost:9010` and bucket `pet-media`, so `docker compose up -d`
 (including `s3`) must be running.
 
+Presigned upload and download URLs ([Media](../api/media.md)) are built on
+`S3_ENDPOINT`, so the client (phone, browser, test) must reach that host
+directly; locally that is `http://localhost:9010`. The media test fixtures
+are regenerated with `pnpm exec tsx test/fixtures/media/make-fixtures.ts`
+from `apps/api`.
+
 In CI the `integration` job starts SeaweedFS with docker compose before
 `test:int`: `docker compose up -d --wait s3`, then `docker compose run --rm
 s3-init` to create the bucket. The job `env` sets `S3_ENDPOINT` to

@@ -252,7 +252,7 @@ conclusions), because this branch writes production data and deletes files.
 - `complete` order: `head` (missing → `400 MEDIA_INVALID` "upload not found", row stays `PENDING`) → bytes ≤ max and equal to the declared bytes → `readStart` → `sniffImageType` equals the declared type → `hasGpsTags` false. Any failure after the object exists: `deleteMany([key])`, delete the row, `400 MEDIA_INVALID` with `detail` naming the reason (`size`, `type`, `gps`). Success: `status READY`, `bytes`.
 - Rate limits on `createUpload` (new rows only, not replays): key `media:staff:{sub}` 60 per 3600 s; `media:customer:{sub}` 20 per 86400 s → `429 RATE_LIMITED`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `media.test.ts` (contracts): `BEFORE` without `visitId` → issue on `visitId`; `PET_PHOTO` with `visitId` → issue; `bytes: 10_485_761` → rejected; `contentType: "image/gif"` → rejected.
   - `media-check.test.ts`: fixtures sniffed as `image/jpeg`, `image/png`; text → `null`; a 12-byte `ftypheic` header → `image/heic`; `hasGpsTags(gps.jpg)` → true, `photo.jpg` → false, random bytes → false.
   - `media.int.test.ts` (real SeaweedFS, uploads with `fetch(uploadUrl, { method: "PUT", headers: uploadHeaders, body })`):
@@ -265,10 +265,10 @@ conclusions), because this branch writes production data and deletes files.
     - `AFTER` for a visit of a different pet → 400 `MEDIA_INVALID`; `AFTER` for a `BOOKED` visit → 400; `BEFORE` for a `BOOKED` visit → 201.
     - EMPLOYEE without a segment on the visit → 404.
     - same `clientRef` twice → second answers 200 with the same `media.id`; 21st customer upload in a day → 429.
-- [ ] **Step 2: Run** `pnpm --filter @grooming/contracts test && pnpm --filter @grooming/api test && pnpm --filter @grooming/api test:int -- media`. Expected: FAIL.
-- [ ] **Step 3: Implement** contracts, storage, checks, access, service, controller.
-- [ ] **Step 4: Run every check.** Expected: exit 0.
-- [ ] **Step 5: Commit** `feat(api): presigned media uploads with type, size and GPS checks`.
+- [x] **Step 2: Run** `pnpm --filter @grooming/contracts test && pnpm --filter @grooming/api test && pnpm --filter @grooming/api test:int -- media`. Expected: FAIL.
+- [x] **Step 3: Implement** contracts, storage, checks, access, service, controller.
+- [x] **Step 4: Run every check.** Expected: exit 0.
+- [x] **Step 5: Commit** `feat(api): presigned media uploads with type, size and GPS checks`.
 
 ---
 

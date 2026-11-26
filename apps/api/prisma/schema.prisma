@@ -730,7 +730,7 @@ model Media {
   kind           MediaKind
   objectKey      String      @unique @map("object_key")
   contentType    String      @map("content_type")
-  /// Object size; null until the upload completes.
+  /// Declared size while PENDING (the API view shows null); the verified object size once READY.
   bytes          Int?
   petId          String      @map("pet_id") @db.Uuid
   visitId        String?     @map("visit_id") @db.Uuid
