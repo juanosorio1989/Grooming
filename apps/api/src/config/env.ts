@@ -122,8 +122,12 @@ const EnvSchema = z
     MEDIA_PURGE_INTERVAL_MS: intervalMs(60000),
     /** HMAC key of public tracking links. Rotating it invalidates every link. */
     TRACKING_LINK_SECRET: key32B64,
-    /** S3 API endpoint: unset = AWS default; set for SeaweedFS (local) or R2 (production). */
-    S3_ENDPOINT: z.string().url().optional(),
+    /** S3 API endpoint: unset = AWS default (then a real S3_REGION is required); set for SeaweedFS (local) or R2 (production). */
+    S3_ENDPOINT: z
+      .string()
+      .url()
+      .refine((v) => /^https?:\/\//.test(v), "must be an http(s) URL")
+      .optional(),
     S3_REGION: z.string().min(1).default("auto"),
     S3_BUCKET: z.string().min(1).default("pet-media"),
     S3_ACCESS_KEY_ID: z.string().min(1),
@@ -135,6 +139,13 @@ const EnvSchema = z
     const require = (key: keyof typeof e, message: string) => {
       if (e[key] === undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message });
     };
+    if (e.S3_ENDPOINT === undefined && e.S3_REGION === "auto") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["S3_REGION"],
+        message: "S3_REGION=auto needs S3_ENDPOINT (R2/SeaweedFS); set a real AWS region to use AWS S3",
+      });
+    }
     if (e.OTP_PROVIDER === "fake" && e.NODE_ENV !== "test") {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OTP_PROVIDER"], message: "fake is only allowed in test" });
     }

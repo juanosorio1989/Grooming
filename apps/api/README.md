@@ -26,6 +26,15 @@ invalid key names, never values.
 | `COOKIE_SECURE` | `true`/`false`; default `true` only in production |
 | `COOKIE_DOMAIN` | optional |
 | `TRUST_PROXY` | `false` (default) / a positive hop count / comma-separated proxy IPs or CIDRs (e.g. `10.0.0.0/8,127.0.0.1`); use `1` on Railway/Fly. `true` is rejected: it trusts the client-forged left-most `X-Forwarded-For` and bypasses every per-IP limit |
+| `TRACKING_LINK_SECRET` | required; base64 of exactly 32 bytes (`secrets:gen`); rotating it invalidates every public tracking link |
+| `S3_ENDPOINT` | optional `http(s)` URL (SeaweedFS locally, R2 in production); unset = AWS S3 |
+| `S3_REGION` | default `auto`; `auto` needs `S3_ENDPOINT`, otherwise set a real AWS region |
+| `S3_BUCKET` | default `pet-media` |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | required (`secrets:gen` for local) |
+| `S3_FORCE_PATH_STYLE` | `true`/`false`, default `true` |
+| `ETA_WORKER_INTERVAL_MS`, `KENNEL_OVERSTAY_INTERVAL_MS` | ms, default `300000`; `0` = off |
+| `MEDIA_PURGE_INTERVAL_MS`, `HOLD_SWEEPER_INTERVAL_MS` | ms, default `60000`; `0` = off |
+| `GOOGLE_OAUTH_CLIENT_IDS` | comma-separated Google client IDs; empty (default) = Google sign-in off |
 
 `NODE_ENV=production` requires `OTP_PROVIDER=twilio` and `EMAIL_PROVIDER=resend`.
 
@@ -192,7 +201,7 @@ raw SQL at the end of `prisma/migrations/*_init/migration.sql`.
 | `db:drift` | fails if `schema.prisma` and `prisma/migrations` differ (shadow DB: `DATABASE_URL_TEST` + `_shadow`, or `SHADOW_DATABASE_URL`) |
 | `db:generate` | regenerate the Prisma client (also runs on `postinstall`) |
 | `test:int` | integration tests (`vitest.int.config.mts`, `test/integration/**/*.int.test.ts`) against `DATABASE_URL_TEST` and `REDIS_URL_TEST` |
-| `secrets:gen` | add missing `JWT_PRIVATE_KEY_B64` / `DATA_ENCRYPTION_KEY` and the local `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` (alphanumeric, for SeaweedFS) to the repo-root `.env`; never overwrites a value, prints key names only |
+| `secrets:gen` | add missing `JWT_PRIVATE_KEY_B64` / `DATA_ENCRYPTION_KEY` / `TRACKING_LINK_SECRET` (base64 of 32 bytes) and the local `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` (alphanumeric, for SeaweedFS) to the repo-root `.env`; never overwrites a value, prints key names only |
 
 `dev`, `start`, `db:*` and `test:int` are wrapped in `dotenv -e ../../.env --`: they read the repo-root `.env`, shell/CI variables win, and a missing file is ignored.
 

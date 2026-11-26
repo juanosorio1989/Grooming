@@ -14,6 +14,7 @@ const base: Record<string, string> = {
   JWT_PRIVATE_KEY_B64: jwtKey,
   DATA_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
   TRACKING_LINK_SECRET: randomBytes(32).toString("base64"),
+  S3_ENDPOINT: "http://localhost:9010",
   S3_ACCESS_KEY_ID: "test-access-key",
   S3_SECRET_ACCESS_KEY: "test-secret-key",
 };
@@ -225,9 +226,8 @@ describe("loadEnv", () => {
     expect(env.MEDIA_PURGE_INTERVAL_MS).toBe(60000);
   });
 
-  it("S3 defaults: no endpoint (AWS default), region auto, bucket pet-media, path style on", () => {
+  it("S3 defaults: region auto, bucket pet-media, path style on", () => {
     const env = loadEnv(base);
-    expect(env.S3_ENDPOINT).toBeUndefined();
     expect(env.S3_REGION).toBe("auto");
     expect(env.S3_BUCKET).toBe("pet-media");
     expect(env.S3_FORCE_PATH_STYLE).toBe(true);
@@ -237,6 +237,17 @@ describe("loadEnv", () => {
   it("S3_ENDPOINT must be a URL", () => {
     expect(loadEnv({ ...base, S3_ENDPOINT: "http://localhost:9010" }).S3_ENDPOINT).toBe("http://localhost:9010");
     expect(errorOf(() => loadEnv({ ...base, S3_ENDPOINT: "not a url" }))).toBe("Invalid environment: S3_ENDPOINT");
+  });
+
+  it("S3_ENDPOINT must be http(s)", () => {
+    expect(errorOf(() => loadEnv({ ...base, S3_ENDPOINT: "localhost:9010" }))).toContain("S3_ENDPOINT");
+    expect(errorOf(() => loadEnv({ ...base, S3_ENDPOINT: "ftp://x" }))).toContain("S3_ENDPOINT");
+  });
+
+  it("S3_REGION=auto needs S3_ENDPOINT", () => {
+    expect(errorOf(() => loadEnv(without("S3_ENDPOINT")))).toContain("S3_REGION");
+    expect(loadEnv({ ...without("S3_ENDPOINT"), S3_REGION: "us-east-1" }).S3_REGION).toBe("us-east-1");
+    expect(loadEnv(base).S3_REGION).toBe("auto");
   });
 
   it.each(["S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"])("%s missing names it", (key) => {
@@ -249,7 +260,7 @@ describe("loadEnv", () => {
     expect(env.KENNEL_OVERSTAY_INTERVAL_MS).toBe(0);
     expect(env.MEDIA_PURGE_INTERVAL_MS).toBe(0);
     expect(Buffer.from(env.TRACKING_LINK_SECRET, "base64")).toHaveLength(32);
-    expect(env.S3_ENDPOINT).toBe(process.env.S3_ENDPOINT ?? "http://localhost:9010");
-    expect(env.S3_BUCKET).toBe(process.env.S3_BUCKET ?? "pet-media");
+    expect(env.S3_ENDPOINT).toBe(process.env.S3_ENDPOINT || "http://localhost:9010");
+    expect(env.S3_BUCKET).toBe(process.env.S3_BUCKET || "pet-media");
   });
 });

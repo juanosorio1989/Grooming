@@ -41,8 +41,8 @@ compose and the API). Every `docker compose` command fails until
 
 | Variable | Default | Notes |
 |---|---|---|
-| `S3_ENDPOINT` | unset (AWS default) | `http://localhost:9010` locally (SeaweedFS); the R2 endpoint in production |
-| `S3_REGION` | `auto` | |
+| `S3_ENDPOINT` | unset (AWS default) | must be an `http(s)://` URL; `http://localhost:9010` locally (SeaweedFS); the R2 endpoint in production |
+| `S3_REGION` | `auto` | `auto` needs `S3_ENDPOINT` (R2/SeaweedFS); without an endpoint (AWS S3) set a real region, e.g. `us-east-1`, or startup fails |
 | `S3_BUCKET` | `pet-media` | created locally by `s3-init` |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | required | local values from `secrets:gen` |
 | `S3_FORCE_PATH_STYLE` | `true` | SeaweedFS needs path-style URLs; R2 accepts both |

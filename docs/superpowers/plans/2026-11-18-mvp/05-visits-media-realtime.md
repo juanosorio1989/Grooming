@@ -129,7 +129,8 @@ conclusions), because this branch writes production data and deletes files.
 - Modify: `apps/api/prisma/schema.prisma`, migration `<timestamp>_visits_media` (generated)
 - Modify: `apps/api/src/config/env.ts`, `apps/api/test/support/test-env.ts`, `.env.example`, `apps/api/scripts/secrets.ts`
 - Modify: `packages/contracts/src/errors.ts`
-- Modify: `.github/workflows/ci.yml`, `apps/api/test/integration/helpers.ts` (`truncateAll` includes `visit_write`)
+- Modify: `.github/workflows/ci.yml`
+  (`apps/api/test/integration/helpers.ts` needs no change: `truncateAll` truncates every public table dynamically, so `visit_write` is covered)
 - Test: `apps/api/test/env.test.ts`, `apps/api/test/secrets.test.ts`, `apps/api/test/integration/schema-integrity.int.test.ts`
 - Docs: `docs/data/README.md`, `docs/development/` (S3 env, how CI starts SeaweedFS)
 
@@ -140,17 +141,17 @@ conclusions), because this branch writes production data and deletes files.
 - Produces (env): `S3_ENDPOINT` (url, optional; unset = AWS default, set for SeaweedFS/R2), `S3_REGION` (default `"auto"`), `S3_BUCKET` (default `"pet-media"`), `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` (required strings), `S3_FORCE_PATH_STYLE` (bool, default `true`), `TRACKING_LINK_SECRET` (base64 of 32 bytes, `key32B64`), `ETA_WORKER_INTERVAL_MS` (default `300000`), `KENNEL_OVERSTAY_INTERVAL_MS` (default `300000`), `MEDIA_PURGE_INTERVAL_MS` (default `60000`); the three intervals use the same rule as `HOLD_SWEEPER_INTERVAL_MS` (int 0 … 2 147 483 647, 0 = off). `testEnv` sets the three intervals to `"0"`, a random `TRACKING_LINK_SECRET`, and the S3 values from `process.env` (`S3_*`, falling back to `http://localhost:9010`, bucket `pet-media`).
 - Produces (secrets): `defaultGenerators()` gains `TRACKING_LINK_SECRET: () => randomBytes(32).toString("base64")`.
 - Produces (`ErrorCode`): `STEP_CONFLICT`, `STEP_ORDER`, `AFTER_PHOTO_REQUIRED`, `VACCINES_REQUIRED`, `MEDIA_INVALID`, `REPORT_LOCKED`.
-- CI `integration` job: before `test:int`, a step runs `docker compose up -d --wait s3 s3-init` with `S3_ACCESS_KEY_ID`/`S3_SECRET_ACCESS_KEY` set to fixed throwaway CI values in the job `env`, and `S3_ENDPOINT: http://localhost:9010`.
+- CI `integration` job: before `test:int`, a step runs `docker compose up -d --wait s3` then `docker compose run --rm s3-init` (`--wait` treats the exiting one-shot container as a failure), with `S3_ACCESS_KEY_ID`/`S3_SECRET_ACCESS_KEY` set to fixed throwaway CI values in the job `env`, and `S3_ENDPOINT: http://localhost:9010`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `env.test.ts`: `TRACKING_LINK_SECRET` missing → throws naming it; 16-byte value → throws; `ETA_WORKER_INTERVAL_MS` unset → `300000`; `S3_FORCE_PATH_STYLE` unset → `true`; `S3_ACCESS_KEY_ID` missing → throws naming it.
   - `secrets.test.ts`: a fresh `.env` text gets `TRACKING_LINK_SECRET` (32 bytes base64); an existing value is kept.
   - `schema-integrity.int.test.ts`: two `visit_write` rows with the same `(organization_id, client_ref)` → `23505`; deleting the `pet_visit` cascades its `visit_write` rows.
-- [ ] **Step 2: Run them.** Run: `pnpm --filter @grooming/api test && pnpm --filter @grooming/api test:int -- schema-integrity`. Expected: the new cases FAIL.
-- [ ] **Step 3: Implement the schema** and run `pnpm --filter @grooming/api db:migrate --name visits_media`.
-- [ ] **Step 4: Implement env, secrets, error codes, `.env.example`** (`TRACKING_LINK_SECRET=` empty with comment "filled by secrets:gen; rotating it invalidates every tracking link", the three intervals with "0 = off", `S3_FORCE_PATH_STYLE=true`), CI step and helpers.
-- [ ] **Step 5: Run every check** (Global Constraints) plus `pnpm --filter @grooming/api db:drift`. Expected: exit 0, no drift.
-- [ ] **Step 6: Commit** `feat(api): visit write log, ETA baseline, kennel conflict, S3 and tracking env, visit error codes`.
+- [x] **Step 2: Run them.** Run: `pnpm --filter @grooming/api test && pnpm --filter @grooming/api test:int -- schema-integrity`. Expected: the new cases FAIL.
+- [x] **Step 3: Implement the schema** and run `pnpm --filter @grooming/api db:migrate --name visits_media`.
+- [x] **Step 4: Implement env, secrets, error codes, `.env.example`** (`TRACKING_LINK_SECRET=` empty with comment "filled by secrets:gen; rotating it invalidates every tracking link", the three intervals with "0 = off", `S3_FORCE_PATH_STYLE=true`), CI step and helpers.
+- [x] **Step 5: Run every check** (Global Constraints) plus `pnpm --filter @grooming/api db:drift`. Expected: exit 0, no drift.
+- [x] **Step 6: Commit** `feat(api): visit write log, ETA baseline, kennel conflict, S3 and tracking env, visit error codes`.
 
 ---
 
