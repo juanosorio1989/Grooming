@@ -6,10 +6,13 @@ const JWT_PRIVATE_KEY_B64 = generateKeyPairSync("ed25519")
   .privateKey.export({ format: "der", type: "pkcs8" })
   .toString("base64");
 const DATA_ENCRYPTION_KEY = randomBytes(32).toString("base64");
+const TRACKING_LINK_SECRET = randomBytes(32).toString("base64");
 
 /**
  * A valid test `Env` (fake OTP, console email, org `test-salon` as in `seedFixture`).
- * The hold sweeper is off (`HOLD_SWEEPER_INTERVAL_MS=0`).
+ * The hold sweeper and the visit workers (ETA, kennel overstay, media purge) are off (interval 0).
+ * S3 settings come from the process env (`.env` in `test:int`), falling back to the local
+ * SeaweedFS (`http://localhost:9010`, bucket `pet-media`) and throwaway keys for unit tests.
  * `GOOGLE_OAUTH_CLIENT_IDS` stays unset (Google sign-in off) unless a test overrides it.
  */
 export function testEnv(overrides: Record<string, string> = {}): Env {
@@ -24,6 +27,15 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
     OTP_PROVIDER: "fake",
     EMAIL_PROVIDER: "console",
     HOLD_SWEEPER_INTERVAL_MS: "0",
+    ETA_WORKER_INTERVAL_MS: "0",
+    KENNEL_OVERSTAY_INTERVAL_MS: "0",
+    MEDIA_PURGE_INTERVAL_MS: "0",
+    TRACKING_LINK_SECRET,
+    S3_ENDPOINT: process.env.S3_ENDPOINT || "http://localhost:9010",
+    S3_REGION: process.env.S3_REGION || "auto",
+    S3_BUCKET: process.env.S3_BUCKET || "pet-media",
+    S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID || "test-access-key",
+    S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY || "test-secret-key",
     ...overrides,
   });
 }

@@ -20,6 +20,12 @@ export const ErrorCode = z.enum([
   "IDENTITY_TAKEN",
   "NO_PRICE_FOR_PET",
   "PET_UNAVAILABLE",
+  "STEP_CONFLICT",
+  "STEP_ORDER",
+  "AFTER_PHOTO_REQUIRED",
+  "VACCINES_REQUIRED",
+  "MEDIA_INVALID",
+  "REPORT_LOCKED",
   "INTERNAL",
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;

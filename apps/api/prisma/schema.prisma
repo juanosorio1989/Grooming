@@ -336,6 +336,7 @@ model Organization {
   paymentRecords     PaymentRecord[]
   customerIdentities CustomerIdentity[]
   outboxEvents       OutboxEvent[]
+  visitWrites        VisitWrite[]
 
   @@map("organization")
 }
@@ -993,6 +994,12 @@ model PetVisit {
   kennelResourceId   String?        @map("kennel_resource_id") @db.Uuid
   etaAt              DateTime?      @map("eta_at") @db.Timestamptz(3)
   etaNotifiedAt      DateTime?      @map("eta_notified_at") @db.Timestamptz(3)
+  /// ETA value last notified to the owner: the baseline for `shouldNotifyEtaChange`.
+  etaNotifiedEta     DateTime?      @map("eta_notified_eta") @db.Timestamptz(3)
+  /// Set when a kennel overstay collides with the next booking of that kennel.
+  kennelConflictAt   DateTime?      @map("kennel_conflict_at") @db.Timestamptz(3)
+  /// Reason for a manual change of `price_cents_final` (audited as visit.price_adjust).
+  priceAdjustReason  String?        @map("price_adjust_reason")
   readyAt            DateTime?      @map("ready_at") @db.Timestamptz(3)
   pickedUpAt         DateTime?      @map("picked_up_at") @db.Timestamptz(3)
   pickedUpByName     String?        @map("picked_up_by_name")
@@ -1013,6 +1020,7 @@ model PetVisit {
   observations     VisitObservation[]
   report           VisitReport?
   media            Media[]
+  writes           VisitWrite[]
 
   @@index([organizationId])
   @@index([appointmentId])
@@ -1076,6 +1084,22 @@ model VisitStep {
   @@index([performedByStaffId])
   @@index([recordedByStaffId])
   @@map("visit_step")
+}
+
+/// Idempotency log of the offline queue: one row per accepted visit write
+/// (`clientRef`). A replayed `clientRef` changes nothing.
+model VisitWrite {
+  organizationId String   @map("organization_id") @db.Uuid
+  clientRef      String   @map("client_ref")
+  petVisitId     String   @map("pet_visit_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  petVisit     PetVisit     @relation(fields: [petVisitId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, clientRef])
+  @@index([petVisitId])
+  @@map("visit_write")
 }
 
 model VisitObservation {

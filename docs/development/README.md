@@ -14,7 +14,8 @@ pnpm --filter @grooming/api test:int
 
 `secrets:gen` copies `.env.example` to `.env` when `.env` is missing, then
 fills every empty `JWT_PRIVATE_KEY_B64`, `DATA_ENCRYPTION_KEY`,
-`S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY`. The S3 keys are alphanumeric
+`TRACKING_LINK_SECRET`, `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY`.
+Rotating `TRACKING_LINK_SECRET` invalidates every public tracking link. The S3 keys are alphanumeric
 only, because the SeaweedFS identity JSON is built by an unquoted heredoc. It
 never overwrites a value that is already set and prints key names only, never
 values.
@@ -35,6 +36,39 @@ compose and the API). Every `docker compose` command fails until
 `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` are filled in `.env`, because the
 `:?` interpolation rejects empty values; run `secrets:gen` first. Databases
 `grooming` and `grooming_test` (user/password `grooming`, local only).
+
+## Object storage settings
+
+| Variable | Default | Notes |
+|---|---|---|
+| `S3_ENDPOINT` | unset (AWS default) | `http://localhost:9010` locally (SeaweedFS); the R2 endpoint in production |
+| `S3_REGION` | `auto` | |
+| `S3_BUCKET` | `pet-media` | created locally by `s3-init` |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | required | local values from `secrets:gen` |
+| `S3_FORCE_PATH_STYLE` | `true` | SeaweedFS needs path-style URLs; R2 accepts both |
+
+Integration tests (`testEnv`) read the `S3_*` values from `.env`, falling back
+to `http://localhost:9010` and bucket `pet-media`, so `docker compose up -d`
+(including `s3`) must be running.
+
+In CI the `integration` job starts SeaweedFS with docker compose before
+`test:int`: `docker compose up -d --wait s3`, then `docker compose run --rm
+s3-init` to create the bucket. The job `env` sets `S3_ENDPOINT` to
+`http://localhost:9010` and fixed throwaway CI keys (not secrets; the server
+only lives for the job). `s3-init` runs through `run`, not `up --wait`, because
+`--wait` reports a one-shot container that exited (even with code 0) as a failure.
+
+## Background workers
+
+Each worker runs on an unref'd interval; `0` turns it off (tests set all of
+them to `0` and call `runOnce` directly).
+
+| Variable | Default | Worker |
+|---|---|---|
+| `HOLD_SWEEPER_INTERVAL_MS` | `60000` | releases expired booking holds |
+| `ETA_WORKER_INTERVAL_MS` | `300000` | recomputes visit ETAs |
+| `KENNEL_OVERSTAY_INTERVAL_MS` | `300000` | extends overstaying kennel segments |
+| `MEDIA_PURGE_INTERVAL_MS` | `60000` | purges deleted and stale pending media |
 
 ## What the seed creates
 

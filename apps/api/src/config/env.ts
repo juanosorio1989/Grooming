@@ -83,6 +83,9 @@ const key32B64 = z
   .string()
   .refine((v) => BASE64.test(v) && Buffer.from(v, "base64").length === 32, "must be base64 of 32 bytes");
 
+/** Worker interval in ms: 0 = off; max = the setInterval limit (above it Node fires every 1 ms). */
+const intervalMs = (fallback: number) => z.coerce.number().int().min(0).max(2_147_483_647).default(fallback);
+
 const EnvSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -110,7 +113,23 @@ const EnvSchema = z
     /** Google OAuth client IDs accepted as ID token `aud`. Empty = Google sign-in off. */
     GOOGLE_OAUTH_CLIENT_IDS: csvList.default(""),
     /** Release expired holds every N ms; 0 = off (tests drive the sweeper directly). Max = the setInterval limit. */
-    HOLD_SWEEPER_INTERVAL_MS: z.coerce.number().int().min(0).max(2_147_483_647).default(60000),
+    HOLD_SWEEPER_INTERVAL_MS: intervalMs(60000),
+    /** Recompute visit ETAs every N ms; 0 = off. */
+    ETA_WORKER_INTERVAL_MS: intervalMs(300000),
+    /** Extend overstaying kennel segments every N ms; 0 = off. */
+    KENNEL_OVERSTAY_INTERVAL_MS: intervalMs(300000),
+    /** Purge deleted and stale pending media every N ms; 0 = off. */
+    MEDIA_PURGE_INTERVAL_MS: intervalMs(60000),
+    /** HMAC key of public tracking links. Rotating it invalidates every link. */
+    TRACKING_LINK_SECRET: key32B64,
+    /** S3 API endpoint: unset = AWS default; set for SeaweedFS (local) or R2 (production). */
+    S3_ENDPOINT: z.string().url().optional(),
+    S3_REGION: z.string().min(1).default("auto"),
+    S3_BUCKET: z.string().min(1).default("pet-media"),
+    S3_ACCESS_KEY_ID: z.string().min(1),
+    S3_SECRET_ACCESS_KEY: z.string().min(1),
+    /** Path-style URLs (`endpoint/bucket/key`): needed by SeaweedFS; R2 accepts both. */
+    S3_FORCE_PATH_STYLE: bool.default("true"),
   })
   .superRefine((e, ctx) => {
     const require = (key: keyof typeof e, message: string) => {
