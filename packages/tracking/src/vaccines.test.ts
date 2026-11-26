@@ -50,4 +50,37 @@ describe("checkVaccines", () => {
       unverified: [],
     });
   });
+
+  it("throws INVALID_DATE on malformed onDate", () => {
+    expect(() => checkVaccines(["RABIES"], [rec()], "2026-1-5")).toThrow("INVALID_DATE");
+  });
+
+  it("throws INVALID_DATE on a malformed expiresOn", () => {
+    expect(() =>
+      checkVaccines(["RABIES"], [rec({ expiresOn: "2026-12-01T00:00:00Z" })], "2026-12-01"),
+    ).toThrow("INVALID_DATE");
+  });
+
+  it("dedupes required types", () => {
+    expect(checkVaccines(["RABIES", "RABIES"], [], "2026-12-01").missing).toEqual(["RABIES"]);
+  });
+
+  it("reports unverified when the only verified record is expired", () => {
+    const records = [rec({ expiresOn: "2026-01-01" }), rec({ verified: false })];
+    expect(checkVaccines(["RABIES"], records, "2026-12-01")).toEqual({
+      ok: false,
+      missing: [],
+      expired: [],
+      unverified: ["RABIES"],
+    });
+  });
+
+  it("reports only the missing type when another is satisfied", () => {
+    expect(checkVaccines(["RABIES", "DHPP"], [rec()], "2026-12-01")).toEqual({
+      ok: false,
+      missing: ["DHPP"],
+      expired: [],
+      unverified: [],
+    });
+  });
 });

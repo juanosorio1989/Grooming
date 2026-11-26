@@ -210,6 +210,7 @@ describe("steps", () => {
       const settled = afterGroom.steps.map((s) =>
         s.stage === "GROOM" ? { ...s, status: "DONE" as const, finishedAt: m(15) } : s,
       );
+      expect(validateSteps(settled)).toBeNull();
       const r = run(settled, { type: "READY" }, ctx({ at: m(20) }));
       for (const s of r.steps) {
         if (s.stage !== "READY") expect(s).toEqual(get(settled, s.stage));

@@ -36,5 +36,6 @@ Pure helpers for visit/appointment statuses and the grooming step state machine.
 
 ## Vaccines
 
-- `checkVaccines(required, records, onDate)` (dates are `YYYY-MM-DD`) returns `{ ok, missing, expired, unverified }`.
+- `checkVaccines(required, records, onDate)` returns `{ ok, missing, expired, unverified }`.
 - Per required type: no record is `missing`; every record expiring before `onDate` is `expired`; only unverified valid records is `unverified`. A record expiring on `onDate` is valid. `ok` means all three lists are empty.
+- Dates must match `YYYY-MM-DD` (callers pass e.g. `toISOString().slice(0, 10)` of a Prisma `@db.Date`); `onDate` or any `expiresOn` in another format throws `Error("INVALID_DATE")`. Duplicate required types are collapsed (first-seen order).
