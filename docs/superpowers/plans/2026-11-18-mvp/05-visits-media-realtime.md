@@ -180,14 +180,14 @@ conclusions), because this branch writes production data and deletes files.
   ```
 - `eta.ts`: doc comment on `PlannedStage` says "one entry per work stage (the stage rule merges a pet's services of one stage into one segment)".
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `planned.test.ts`: segments `[GROOM 10:00 60, BATH 09:00 30, KENNEL 08:50 300]` → `plannedStages` = `[BATH 09:00 30, GROOM 10:00 60]`, `workStagesOf` = `["BATH","GROOM"]`; two BATH segments → throws `DUPLICATE_STAGE`; only KENNEL → `[]`.
   - `vaccines.test.ts`: required `[RABIES]`, none → `missing: ["RABIES"]`; RABIES expiring `2026-12-01` checked on `2026-12-01` → ok; on `2026-12-02` → `expired`; valid but unverified → `unverified: ["RABIES"]`, ok false; one expired verified + one valid verified → ok; required `[]` → ok.
   - `steps.test.ts` (carry-overs): SKIP on a `DONE` step → `STEP_CONFLICT`; SKIP on a `SKIPPED` step → `STEP_CONFLICT`; START on a stage the visit has no step for (steps built with `["BATH"]`, START `GROOM`) → `STEP_CONFLICT`; READY with nothing open and every work step `DONE` → ok, no step changes besides READY; READY when READY is already `DONE` → `STEP_CONFLICT`.
-- [ ] **Step 2: Run** `pnpm --filter @grooming/tracking test`. Expected: new cases FAIL (the step cases may already pass; keep them, they pin behavior).
-- [ ] **Step 3: Implement** `planned.ts`, `vaccines.ts`, exports, doc comment, README.
-- [ ] **Step 4: Run** `pnpm turbo run lint typecheck test build --filter=@grooming/tracking`. Expected: exit 0.
-- [ ] **Step 5: Commit** `feat(tracking): planned stages from segments, vaccine check, step path tests`.
+- [x] **Step 2: Run** `pnpm --filter @grooming/tracking test`. Expected: new cases FAIL (the step cases may already pass; keep them, they pin behavior).
+- [x] **Step 3: Implement** `planned.ts`, `vaccines.ts`, exports, doc comment, README.
+- [x] **Step 4: Run** `pnpm turbo run lint typecheck test build --filter=@grooming/tracking`. Expected: exit 0.
+- [x] **Step 5: Commit** `feat(tracking): planned stages from segments, vaccine check, step path tests`.
 
 ---
 

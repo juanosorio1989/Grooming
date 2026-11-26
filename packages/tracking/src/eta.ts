@@ -1,6 +1,7 @@
 import { MINUTE } from "@grooming/datetime";
 import { WORK_STAGE_ORDER, type Ms, type Step, type WorkStage } from "./types.js";
 
+/** One entry per work stage (the stage rule merges a pet's services of one stage into one segment). */
 export interface PlannedStage {
   stage: WorkStage;
   plannedStart: Ms;
