@@ -1,6 +1,6 @@
 # Handoff
 
-Last update: 2026-11-23 · Plan 04b done on `feat/mvp-04b-booking-writes` (final reviews + fix wave); merging to `main`
+Last update: 2026-11-25 · Plan 05 in progress on `feat/mvp-05-visits-media-realtime` (Tasks 1-2 done; Task 3 needs its review fix wave)
 
 ## Done
 
@@ -23,8 +23,29 @@ Last update: 2026-11-23 · Plan 04b done on `feat/mvp-04b-booking-writes` (final
 
 ## Next
 
-- Write Plan 05 (visits, media, realtime API) in detail on a new branch, show the routing table, then execute.
-  Order agreed with the owner 2026-11-23: 05 → 06 → 07 → 08 → 09.
+- Plan 05 (`docs/superpowers/plans/2026-11-18-mvp/05-visits-media-realtime.md`). Owner approved the plan and its
+  "Decisions" section on 2026-11-25. Order after it: 06 → 07 → 08 → 09.
+  - Task 1 done: d539f1d, review fixes f7df138 + d89a061, re-review APPROVED.
+  - Task 2 done: 0e44b43, review fixes 0165ee7, re-review APPROVED.
+  - Task 3 implemented (1982fa0) but reviewer-opus asked for changes. The fix wave was started and stopped
+    before it changed anything; re-dispatch it (implementer-opus), then re-review, then Task 4. Fixes:
+    1. (Important) PUT-after-complete TOCTOU: presign PUT to a staging key `org/{orgId}/uploads/{mediaId}`;
+       `complete` copies it to the final key (no PUT URL) and checks the final bytes; lock the row so concurrent
+       completes never delete a READY object. Tests: re-PUT after complete still serves clean bytes; two
+       concurrent completes. Plan Task 4: stale PENDING cleanup also deletes the staging key.
+    2. (Important) EMPLOYEE visit scope (Decision: segment with `staff_user_id = me`, visit not CANCELLED/NO_SHOW,
+       no day limit) in ONE shared helper; `MediaAccess.assertMedia` for create/complete/url (visit kinds use the
+       visit scope, PET_PHOTO/VACCINE_CARD use `employeeCanSee`); `url` allowed via either. Tests: segment
+       yesterday → STEP upload/complete/url OK; PET_PHOTO → 404; NO_SHOW → 404.
+    3. (Orchestrator decision) Customer `url` of BEFORE/AFTER/STEP only once the visit report is published
+       (tracking.md: photos belong to the report card; the live timeline shows none).
+    4. Tests: other-org staff complete/url → 404; pet soft-deleted after READY → url 404 (customer and OWNER);
+       EMPLOYEE complete happy path; concurrent create with the same clientRef → {201, 200}, one row.
+    5. HEIC fail closed: exifr throws and the buffer has an EXIF marker → `hasGpsTags` true.
+    6. Docs: "Production versioning" note in docs/api/media.md; Plan 09 carry-over below.
+- Integration tests: `pnpm --filter @grooming/api test:int -- <name>` ignores the filter (full run ~7 min).
+  Targeted: `cd apps/api && pnpm exec dotenv -e ../../.env -- vitest run --config vitest.int.config.mts <name>`.
+  Never run two integration runs at once (shared test DB).
 
 ## Blocked on the owner (before launch, not blocking code)
 
@@ -76,6 +97,8 @@ Last update: 2026-11-23 · Plan 04b done on `feat/mvp-04b-booking-writes` (final
 - Plan 07: Turnstile on anonymous `POST /holds` (security-quality.md, "(call)"; anonymous holds can squat slots at
   20 per IP per 10 min); and from 04a (accept or polish): feature-off routes answer 400/401 before 404; empty `Authorization`
   counts as anonymous on `/availability`; `"unknown"` client IPs share one rate-limit bucket.
+- Plan 09: R2 lifecycle rule expiring noncurrent versions within 1 day (versioning keeps deleted media and rejected
+  GPS files); CORS for browser PUT/GET on the bucket (local SeaweedFS too, for Plans 07/08).
 - Plan 09: revisit `/availability` limits with the timing logs (debug per request, warn above 1 s).
 - Availability hardening (any plan that touches it):
   - add the kennel-backtrack drop-off input to `validate-plan.test.ts` "accepts every slot";
