@@ -27,6 +27,12 @@ Only own, non-deleted pets; anything else is `404`.
 - `GET|PATCH|DELETE /me/pets/:id` (DELETE soft-deletes, 204)
 - `GET|POST /me/pets/:id/vaccines`, `PATCH|DELETE /me/pets/:id/vaccines/:vid`. An owner PATCH on a verified vaccine
   clears `verifiedAt` / `verifiedByStaffId`.
+- `GET /me/pets/:id/history` → `PetHistory` (`PetHistoryService`, in `apps/api/src/tracking/`): the pet's visits that
+  were checked in or later (`RECEIVED`, `IN_PROGRESS`, `READY`, `PICKED_UP`; never `BOOKED`, `CANCELLED`, `NO_SHOW`),
+  newest first by the appointment start (`date`). Each entry has the services' names, steps (`by` = display name, else
+  `"Staff"`), `priceCentsFinal` and `report` (the same shape as on the tracking page), which is `null` until the
+  report is published. Photo ids in the report are read with `GET /media/:id/url` (owners read visit photos of their
+  own pets only once the report is published). A deleted customer is `401`. See [Tracking](tracking.md).
 
 ## Staff
 

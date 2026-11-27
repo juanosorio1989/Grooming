@@ -9,6 +9,7 @@ import {
   VaccinePatchSchema,
   type AccessClaims,
   type PetInput,
+  type PetHistory,
   type PetPatch,
   type PetView,
   type VaccineInput,
@@ -17,6 +18,7 @@ import {
 } from "@grooming/contracts";
 import { CustomerAuth, Principal } from "../auth/decorators.js";
 import { requestMeta } from "../auth/request-meta.js";
+import { PetHistoryService } from "../tracking/pet-history.service.js";
 import { PetsService, type PetActor } from "./pets.service.js";
 
 const IdPipe = new ZodValidationPipe(IdSchema);
@@ -30,7 +32,10 @@ const actor = (claims: AccessClaims): PetActor => ({ type: "CUSTOMER", claims })
 /** The signed-in customer's own pets and vaccines; anything else is 404. */
 @Controller("me/pets")
 export class MePetsController {
-  constructor(private readonly pets: PetsService) {}
+  constructor(
+    private readonly pets: PetsService,
+    private readonly history: PetHistoryService,
+  ) {}
 
   @CustomerAuth()
   @Get()
@@ -62,6 +67,13 @@ export class MePetsController {
   @HttpCode(204)
   async remove(@Param("id", IdPipe) id: string, @Principal() p: AccessClaims, @Req() req: Request): Promise<void> {
     await this.pets.remove(actor(p), id, requestMeta(req).ip);
+  }
+
+  /** Visits checked in or later, newest first; reports only once published. */
+  @CustomerAuth()
+  @Get(":id/history")
+  getHistory(@Param("id", IdPipe) id: string, @Principal() p: AccessClaims): Promise<PetHistory> {
+    return this.history.list(p.sub, id);
   }
 
   @CustomerAuth()
