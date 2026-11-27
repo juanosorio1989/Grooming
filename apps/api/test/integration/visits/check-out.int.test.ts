@@ -378,6 +378,52 @@ describe("check-out and payments", () => {
       expect(await ctx.prisma.paymentRecord.count()).toBe(1);
     });
 
+    it("the same pets + payments body twice → 200 both times, one payment row, one check-out audit, the second writes nothing", async () => {
+      const { appointmentId, visitIds } = await checkedIn([{ petId: f.petId }, { petId: lunaId, sizeClass: "S", coat: "SMOOTH" }]);
+      const [v1] = visitIds as [string, string];
+      await toReady(v1, f.petId);
+      const body = { pets: [{ visitId: v1, pickedUpByName: "Ana" }], payments: [pay(4000, "CASH")] };
+      const r1 = await checkOut(appointmentId, body);
+      const auditsAfterFirst = await ctx.prisma.auditLog.count();
+      const pickedUpAt = (await visitRow(v1)).pickedUpAt;
+      const r2 = await checkOut(appointmentId, body);
+      for (const r of [r1, r2]) {
+        expect(r.status).toBe(200);
+        expect(r.body).toMatchObject({ appointmentStatus: "IN_SHOP", totalPaidCents: 4000 });
+        expect(r.body.payments).toHaveLength(1);
+      }
+      expect(r2.body).toEqual(r1.body);
+      expect(await ctx.prisma.paymentRecord.count()).toBe(1);
+      expect(await ctx.prisma.auditLog.count()).toBe(auditsAfterFirst);
+      expect((await visitRow(v1)).pickedUpAt).toEqual(pickedUpAt);
+    });
+
+    it("the completing call replayed → 200 COMPLETED, nothing written; a replay with a new payment or a pet that is not picked up keeps the 409 rules", async () => {
+      const { appointmentId, visitIds } = await checkedIn([{ petId: f.petId }]);
+      const v1 = visitIds[0]!;
+      await toReady(v1, f.petId);
+      const body = { pets: [{ visitId: v1, pickedUpByName: "Ana" }], payments: [pay(9500, "CARD_EXTERNAL")] };
+      const r1 = await checkOut(appointmentId, body);
+      expect(r1.status).toBe(200);
+      expect(r1.body.appointmentStatus).toBe("COMPLETED");
+      const completedAt = (await apptRow(appointmentId)).completedAt;
+      const audits = await ctx.prisma.auditLog.count();
+
+      const r2 = await checkOut(appointmentId, body);
+      expect(r2.status).toBe(200);
+      expect(r2.body).toEqual(r1.body);
+      expect((await apptRow(appointmentId)).completedAt).toEqual(completedAt);
+      // Payments only, replayed after COMPLETED: also a replay.
+      expect((await checkOut(appointmentId, { payments: body.payments })).status).toBe(200);
+      expect(await ctx.prisma.paymentRecord.count()).toBe(1);
+      expect(await ctx.prisma.auditLog.count()).toBe(audits);
+
+      // Not a full replay: the usual 409 (the appointment is no longer IN_SHOP).
+      expectProblem(await checkOut(appointmentId, { pets: body.pets, payments: [...body.payments, pay(100, "CASH")] }), 409, "CONFLICT");
+      expectProblem(await checkOut(appointmentId, { payments: [pay(9500, "CASH", body.payments[0]!.clientRef)] }), 409, "CONFLICT");
+      expect(await ctx.prisma.paymentRecord.count()).toBe(1);
+    });
+
     it("two concurrent identical calls → both 200 (or the loser 409), exactly one row, never 500", async () => {
       const { appointmentId } = await checkedIn([{ petId: f.petId }]);
       const body = { payments: [pay(3000, "ZELLE")] };

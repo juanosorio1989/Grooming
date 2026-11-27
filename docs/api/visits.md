@@ -64,9 +64,12 @@ Per pet, in one transaction (any error rolls back every pet):
    (`DONE`, now, by the caller), one `PENDING` step per work stage in stage
    order, `READY`; `sort` 0..n. Visit → `RECEIVED`.
 6. Outbox `visit.received` `{ visitId }`; audit `visit.check_in` on the
-   `pet_visit` (`after`: appointment and pet ids, status, `weightG`,
-   `sizeClass`, `sizeClassChanged`, `kennelResourceId`, verified vaccine ids,
-   vaccine result; never owner names or phones).
+   `pet_visit` (`before`: status, the previous `priceCentsFinal`, and the
+   pet's previous weight and class as `petWeightG` / `petSizeClass`; `after`:
+   appointment and pet ids, status, `weightG`, `sizeClass`, `sizeClassChanged`,
+   `priceCentsQuoted`, `priceCentsFinal`, `requote` (or null),
+   `kennelResourceId`, verified vaccine ids, vaccine result; never owner names
+   or phones).
 
 Then the appointment becomes `IN_SHOP` (`checked_in_at` set on the first
 check-in only), each visit's `eta_at` is computed (`storeEta`) and
@@ -94,11 +97,13 @@ and nothing is processed.
 |---|---|
 | Empty body, both lists empty, unknown keys, a missing `clientRef`, or the same `visitId` or `clientRef` twice | 400 `VALIDATION_FAILED` |
 | Unknown appointment, another organization's, or a hold | 404 `NOT_FOUND` |
-| Appointment not `IN_SHOP` (`BOOKED`, `COMPLETED`, ...), also for payments only | 409 `CONFLICT` |
+| A whole-request replay: every listed pet is already `PICKED_UP` on this appointment and every listed payment is already recorded on it with the same `clientRef`, amount and method (at least one pet or payment listed) | 200 with the current summary (also after `COMPLETED`); nothing written, no audit, no event |
+| Otherwise: appointment not `IN_SHOP` (`BOOKED`, `COMPLETED`, ...), also for payments only | 409 `CONFLICT` |
 | A listed visit belongs to another appointment, or is not `READY` | 409 `CONFLICT`, nothing written (no pet, no payment) |
 | A payment `clientRef` already used on another appointment of the organization, or on this one with another amount or method | 409 `CONFLICT`, nothing written |
 
-One transaction (lock the appointment, then its visits in id order):
+One transaction (lock the appointment, then its visits in id order; the
+whole-request replay check runs first, then the 409 checks above):
 
 1. **Per pet.** Visit → `PICKED_UP`, `picked_up_at` = now,
    `picked_up_by_name`, `kennel_conflict_at` cleared. Its `KENNEL` segment (if
@@ -114,9 +119,12 @@ One transaction (lock the appointment, then its visits in id order):
    `clientRef` this appointment already has, with the same amount and method,
    is a replay: it is not recorded again, gets no new audit, and is counted
    once in `totalPaidCents`; the request still answers 200 and any listed pets
-   are processed normally. A retried request that also lists pets already
-   picked up answers 409 (the pets are no longer `READY`); retry with payments
-   only. Retries of the same appointment wait on the appointment lock, so a
+   are processed normally. A retry of a request that committed (same pets, now
+   `PICKED_UP`, and the same payments) is a whole-request replay and answers
+   200 with the current summary, even when that request completed the
+   appointment. A retry that mixes pets already picked up with something new
+   (a new payment, a pet still `READY`) is not a replay and keeps the 409
+   rules. Retries of the same appointment wait on the appointment lock, so a
    double click replays; the same `clientRef` committed in parallel for another
    appointment makes the loser answer 409 `CONFLICT` (unique violation, never
    500). There is no void yet (Plan 08). Each new payment: a `payment_record` row (amount, method, recorded by the
@@ -439,7 +447,10 @@ releases the lock. So a run stops starting new visits 15 s before that
 The next tick picks up the rest, and the lock really is held for the whole run.
 
 **ETA worker** (`ETA_WORKER_INTERVAL_MS`, lock `eta-worker`): every
-organization's RECEIVED/IN_PROGRESS visits. Per visit: recheck the status,
+organization's RECEIVED/IN_PROGRESS visits whose appointment's local day
+(location time zone, appointment start) is today at `now`. A visit left open on
+an earlier day is abandoned: it is never recomputed, gets no notice and no
+event. Per visit: recheck the status,
 `storeEta`, then `maybeQueueEtaNotice` with `etaNotifyThresholdMin` from the
 settings of the organization's oldest location (invalid settings → logged,
 organization skipped). After commit a realtime `visit` event when

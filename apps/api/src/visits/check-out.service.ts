@@ -56,7 +56,10 @@ export class CheckOutService {
   /**
    * Outside the transaction: duplicate visit ids or payment clientRefs (400), the appointment in this
    * organization and not a hold (404). Transaction: lock the appointment, then
-   * its visits in id order; the appointment must be IN_SHOP and every listed
+   * its visits in id order. A whole-request replay (every listed visit already
+   * PICKED_UP and every listed payment already recorded on this appointment
+   * with the same amount and method, at least one listed) → 200 with the
+   * current summary, nothing written, no audit, no event. Otherwise the appointment must be IN_SHOP and every listed
    * visit its own and READY (409 CONFLICT, nothing written); a payment
    * `clientRef` already used on another appointment, or here with another
    * amount or method → 409 CONFLICT (same key, same values = replay, skipped).
@@ -78,7 +81,9 @@ export class CheckOutService {
 
     let result: CheckOutResult;
     try {
-      result = await this.transact(p, orgId, appointmentId, body, visitIds, ip);
+      const out = await this.transact(p, orgId, appointmentId, body, visitIds, ip);
+      if (out.replay) return out.result;
+      result = out.result;
     } catch (err) {
       // A clientRef committed in parallel by another appointment's check-out (same-appointment retries
       // serialize on the appointment lock and replay): the transaction is gone, answer 409, never 500.
@@ -97,7 +102,14 @@ export class CheckOutService {
     return result;
   }
 
-  private transact(p: AccessClaims, orgId: string, appointmentId: string, body: CheckOut, visitIds: string[], ip: string | null): Promise<CheckOutResult> {
+  private transact(
+    p: AccessClaims,
+    orgId: string,
+    appointmentId: string,
+    body: CheckOut,
+    visitIds: string[],
+    ip: string | null,
+  ): Promise<{ result: CheckOutResult; replay: boolean }> {
     return this.prisma.$transaction(async (tx) => {
       const now = new Date();
       // Lock order: the appointment row, then its visits in id order.
@@ -108,19 +120,33 @@ export class CheckOutService {
         select: { status: true, petVisits: { select: { id: true, status: true } } },
       });
       if (!row) throw notFound();
-      if (row.status !== "IN_SHOP") throw conflict("The appointment is not in the shop");
       const statuses = new Map(row.petVisits.map((v) => [v.id, v.status]));
-      for (const id of visitIds) {
-        const status = statuses.get(id);
-        if (status === undefined) throw conflict("A visit is not part of this appointment");
-        if (!canTransitionVisit(status, "PICKED_UP")) throw conflict("A visit is not ready for pickup");
-      }
       // Replays: a clientRef this appointment already has (same amount and method) is not recorded again.
       const existing = await tx.paymentRecord.findMany({
         where: { organizationId: orgId, clientRef: { in: body.payments.map((x) => x.clientRef) } },
         select: { clientRef: true, appointmentId: true, amountCents: true, method: true },
       });
       const replayed = new Map(existing.map((e) => [e.clientRef, e]));
+      // Whole-request replay (a retried call that already committed, maybe the one that COMPLETED the
+      // appointment): every listed pet already PICKED_UP here and every listed payment already recorded
+      // here with the same amount and method → the current summary, nothing written, no audit, no event.
+      const sameRow = (pay: CheckOut["payments"][number]) => {
+        const prev = replayed.get(pay.clientRef);
+        return prev !== undefined && prev.appointmentId === appointmentId && prev.amountCents === pay.amountCents && prev.method === pay.method;
+      };
+      if (
+        visitIds.length + body.payments.length > 0 &&
+        visitIds.every((id) => statuses.get(id) === "PICKED_UP") &&
+        body.payments.every(sameRow)
+      ) {
+        return { result: await this.summary(tx, orgId, appointmentId, row.status), replay: true };
+      }
+      if (row.status !== "IN_SHOP") throw conflict("The appointment is not in the shop");
+      for (const id of visitIds) {
+        const status = statuses.get(id);
+        if (status === undefined) throw conflict("A visit is not part of this appointment");
+        if (!canTransitionVisit(status, "PICKED_UP")) throw conflict("A visit is not ready for pickup");
+      }
       for (const pay of body.payments) {
         const prev = replayed.get(pay.clientRef);
         if (!prev) continue;
@@ -165,7 +191,7 @@ export class CheckOutService {
       if (next !== row.status) {
         await tx.appointment.update({ where: { id: appointmentId }, data: { status: next, ...(next === "COMPLETED" ? { completedAt: now } : {}) } });
       }
-      return this.summary(tx, orgId, appointmentId, next);
+      return { result: await this.summary(tx, orgId, appointmentId, next), replay: false };
     });
   }
 

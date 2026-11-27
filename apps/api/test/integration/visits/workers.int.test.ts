@@ -192,6 +192,28 @@ describe("ETA worker and kennel overstay worker", () => {
       expect((await visitRow(visitId)).etaNotifiedEta).not.toBeNull();
     });
 
+    it("a visit checked in yesterday and still IN_PROGRESS is left alone: nothing written, nothing published", async () => {
+      const visitId = await bathOverrun();
+      // Move the whole appointment to yesterday (local): the visit was abandoned, not closed.
+      const appointmentId = (await visitRow(visitId)).appointmentId;
+      const segs = await ctx.prisma.appointmentSegment.findMany({ where: { appointmentId } });
+      for (const s of segs) {
+        await ctx.prisma.appointmentSegment.update({
+          where: { id: s.id },
+          data: { startsAt: new Date(s.startsAt.getTime() - 24 * HOUR), endsAt: new Date(s.endsAt.getTime() - 24 * HOUR), blockEndsAt: new Date(s.blockEndsAt.getTime() - 24 * HOUR) },
+        });
+      }
+      const before = await visitRow(visitId);
+      const noticesBefore = await etaNotices();
+      published = [];
+      expect(await ctx.app.get(EtaWorker).runOnce(new Date(now + 40 * MIN))).toEqual({ visits: 0, published: 0, notices: 0 });
+      const after = await visitRow(visitId);
+      expect(after.etaAt).toEqual(before.etaAt);
+      expect(after.etaNotifiedAt).toEqual(before.etaNotifiedAt);
+      expect(await etaNotices()).toBe(noticesBefore);
+      expect(published).toHaveLength(0);
+    });
+
     it("an organization whose oldest location has invalid settings is skipped and logged", async () => {
       const visitId = await bathOverrun();
       await ctx.prisma.location.update({ where: { id: f.locationId }, data: { settings: { nope: true } } });

@@ -1,6 +1,8 @@
 import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnApplicationShutdown } from "@nestjs/common";
 import { LocationSettingsSchema } from "@grooming/contracts";
+import { todayIn, utcToWall } from "@grooming/datetime";
 import { ownerPageEtaChanged } from "@grooming/tracking";
+import { appointmentStartsAt } from "../booking/appointment-view.js";
 import { ENV, type Env } from "../config/env.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { RealtimeService } from "../realtime/realtime.service.js";
@@ -26,7 +28,8 @@ export interface EtaRun {
 const ZERO: EtaRun = { visits: 0, published: 0, notices: 0 };
 
 /**
- * Recomputes the ETA of every organization's RECEIVED/IN_PROGRESS visit every
+ * Recomputes the ETA of every organization's RECEIVED/IN_PROGRESS visit whose
+ * appointment's local day (location timezone) is today, every
  * `ETA_WORKER_INTERVAL_MS` (0 = never starts; tests call `runOnce`), so a
  * running step that overruns its plan moves the ETA without a staff write.
  * One run at a time across app instances: `runOnce` holds
@@ -96,10 +99,26 @@ export class EtaWorker implements OnApplicationBootstrap, OnApplicationShutdown 
     const visits = await this.prisma.petVisit.findMany({
       where: { status: { in: ["RECEIVED", "IN_PROGRESS"] } },
       orderBy: [{ organizationId: "asc" }, { id: "asc" }],
-      select: { id: true, organizationId: true },
+      select: {
+        id: true,
+        organizationId: true,
+        appointment: {
+          select: {
+            bookingMode: true,
+            dropOffAt: true,
+            location: { select: { timezone: true } },
+            segments: { select: { stage: true, startsAt: true, occupies: true } },
+          },
+        },
+      },
     });
     const thresholds = new Map<string, number | null>();
     for (const v of visits) {
+      // Only visits of appointments on today's local day: a visit left RECEIVED/IN_PROGRESS on an
+      // earlier day is abandoned, and recomputing it would queue an owner notice every run.
+      const tz = v.appointment.location.timezone;
+      const startsAt = appointmentStartsAt(v.appointment, v.appointment.segments);
+      if (startsAt === null || utcToWall(startsAt.getTime(), tz).date !== todayIn(tz, now.getTime())) continue;
       if (Date.now() > deadline) {
         this.logger.warn(`ETA run: deadline reached; the next run picks up the remaining visits`);
         break;

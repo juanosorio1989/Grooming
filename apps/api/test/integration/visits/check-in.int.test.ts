@@ -183,7 +183,14 @@ describe("POST /v1/staff/appointments/:id/check-in", () => {
     const v = await visitRow(visitIds[0]!);
     expect(v).toMatchObject({ sizeClassAtCheckin: "L", weightGAtCheckin: 25_000, priceCentsFinal: 13_000, sizeClassAtBooking: "M" });
     const audit = await ctx.prisma.auditLog.findFirstOrThrow({ where: { action: "visit.check_in" } });
-    expect(audit.after).toMatchObject({ weightG: 25_000, sizeClass: "L" });
+    expect(audit.after).toMatchObject({
+      weightG: 25_000,
+      sizeClass: "L",
+      priceCentsQuoted: 9500,
+      priceCentsFinal: 13_000,
+      requote: { priceCents: 13_000, durationMin: 195 },
+    });
+    expect(audit.before).toEqual({ status: "BOOKED", priceCentsFinal: null, petWeightG: 19_000, petSizeClass: "M" });
   });
 
   it("weight in the same class → no requote, no final price; a class without price rows → 400 NO_PRICE_FOR_PET, nothing written", async () => {
