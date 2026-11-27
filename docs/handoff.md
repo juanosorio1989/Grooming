@@ -1,6 +1,6 @@
 # Handoff
 
-Last update: 2026-11-25 · Plan 05 in progress on `feat/mvp-05-visits-media-realtime` (Tasks 1-2 done; Task 3 needs its review fix wave)
+Last update: 2026-11-27 · Plan 05 in progress on `feat/mvp-05-visits-media-realtime` (Tasks 1-5 done; next Task 6)
 
 ## Done
 
@@ -29,9 +29,13 @@ Last update: 2026-11-25 · Plan 05 in progress on `feat/mvp-05-visits-media-real
   "Decisions" section on 2026-11-25. Order after it: 06 → 07 → 08 → 09.
   - Task 1 done: d539f1d, review fixes f7df138 + d89a061, re-review APPROVED.
   - Task 2 done: 0e44b43, review fixes 0165ee7, re-review APPROVED.
-  - Task 3 implemented (1982fa0); reviewer-opus asked for six changes (staging-key PUT + row lock, shared
-    EMPLOYEE visit scope `employeeVisitWhere`, customer visit photos only after publish, missing tests, HEIC
-    fail closed, docs). Fix round 1 is committed (see `git log`); next: re-review, then Task 4.
+  - Task 3 done: 1982fa0, fixes 7cc0f31 + c2b26ea + 1ac1c62 (staging key `uploads/{orgId}/{mediaId}`, row lock,
+    shared EMPLOYEE visit scope `employeeVisitWhere` in `apps/api/src/visits/employee-visit-scope.ts`, customer
+    visit photos only after publish, HEIC fail closed, pool-safe `complete`), re-review APPROVED.
+  - Task 4 done: 731cca8 + rulings f767903 (export and delete lock follow the publish / report-edit rules), APPROVED.
+  - Task 5 done: 48bb8ff, fixes 29a05b3 (failed SUBSCRIBE errors the stream, events stripped by `VisitEventSchema`), APPROVED.
+  - Next: Task 6 (check-in, implementer-opus). The SDD ledger with every ruling and deferred minor (for the final
+    review) is `.superpowers/sdd/05-visits-media-realtime/progress.md` (git-ignored); read it before dispatching.
 - Integration tests: `pnpm --filter @grooming/api test:int -- <name>` ignores the filter (full run ~7 min).
   Targeted: `cd apps/api && pnpm exec dotenv -e ../../.env -- vitest run --config vitest.int.config.mts <name>`.
   Never run two integration runs at once (shared test DB).
