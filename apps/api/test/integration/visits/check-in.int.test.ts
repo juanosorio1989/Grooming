@@ -468,6 +468,56 @@ describe("POST /v1/staff/appointments/:id/check-in", () => {
     }
   });
 
+  it("another organization's appointment, kennel or vaccine → 404 NOT_FOUND, nothing written; VisitAccess.load of its visit → 404", async () => {
+    const other = await seedFixture(ctx.prisma, { slug: "other-salon" });
+    const start = Date.now();
+    const otherAppt = await ctx.prisma.appointment.create({
+      data: { organizationId: other.orgId, locationId: other.locationId, customerId: other.customerId, status: "BOOKED", source: "RECEPTION", bookingMode: "WAIT" },
+    });
+    const otherVisit = await ctx.prisma.petVisit.create({
+      data: { organizationId: other.orgId, appointmentId: otherAppt.id, petId: other.petId, position: 0, status: "BOOKED", sizeClassAtBooking: "M", coatTypeAtBooking: "CURLY", priceCentsQuoted: 4500 },
+    });
+    await ctx.prisma.appointmentSegment.create({
+      data: {
+        organizationId: other.orgId,
+        appointmentId: otherAppt.id,
+        petVisitId: otherVisit.id,
+        stage: "BATH",
+        serviceId: other.serviceId,
+        staffUserId: other.staffA,
+        startsAt: new Date(start),
+        endsAt: new Date(start + 60 * MIN),
+        blockEndsAt: new Date(start + 60 * MIN),
+        durationMin: 60,
+        priceCents: 4500,
+      },
+    });
+    const otherVaccine = await ctx.prisma.petVaccine.create({ data: { organizationId: other.orgId, petId: other.petId, type: "RABIES", expiresOn: new Date("2030-01-01") } });
+    const own = await seedAppt([{ petId: f.petId }]);
+
+    const cases: [string, Body][] = [
+      [otherAppt.id, { pets: [{ visitId: otherVisit.id }] }],
+      [own.appointmentId, { pets: [{ visitId: own.visitIds[0], kennelResourceId: other.kennel1 }] }],
+      [own.appointmentId, { pets: [{ visitId: own.visitIds[0], verifyVaccineIds: [otherVaccine.id] }] }],
+    ];
+    for (const [id, body] of cases) {
+      const res = await checkIn(id, body);
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe("NOT_FOUND");
+    }
+    expect(await ctx.prisma.petVisit.findUniqueOrThrow({ where: { id: otherVisit.id } })).toMatchObject({ status: "BOOKED", etaAt: null });
+    expect((await ctx.prisma.appointment.findUniqueOrThrow({ where: { id: otherAppt.id } })).status).toBe("BOOKED");
+    expect((await ctx.prisma.petVaccine.findUniqueOrThrow({ where: { id: otherVaccine.id } })).verifiedAt).toBeNull();
+    expect((await visitRow(own.visitIds[0]!)).status).toBe("BOOKED");
+    expect(await ctx.prisma.appointmentSegment.count({ where: { stage: "KENNEL" } })).toBe(0);
+    expect(await ctx.prisma.visitStep.count()).toBe(0);
+    expect(await ctx.prisma.outboxEvent.count()).toBe(0);
+    expect(await ctx.prisma.auditLog.count()).toBe(0);
+
+    const access = ctx.app.get(VisitAccess);
+    await expect(access.load({ sub: receptionId, org: f.orgId, role: "RECEPTION", typ: "staff" } as never, otherVisit.id)).rejects.toMatchObject({ status: 404 });
+  });
+
   it("VisitAccess.load: org-scoped; EMPLOYEE only with a segment of theirs and not CANCELLED/NO_SHOW", async () => {
     const { visitIds } = await seedAppt([{ petId: f.petId }]);
     const access = ctx.app.get(VisitAccess);
