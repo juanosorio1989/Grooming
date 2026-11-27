@@ -70,20 +70,32 @@ function containerExif(file: Buffer): Buffer | null {
   return null;
 }
 
+// "Exif" starts the EXIF block in JPEG/WebP (`Exif\0\0`) and names the EXIF item in HEIC.
+const EXIF_MARKER = Buffer.from("Exif", "latin1");
+
 /**
  * True when the file still carries location metadata: any tag in an EXIF GPS
  * IFD (JPEG, HEIC, PNG `eXIf`, WebP `EXIF`), or a GPS latitude/longitude in an
  * XMP packet. Pass the whole file: WebP and HEIC may store metadata after the
- * image data. Parse errors (unknown format, truncated data) count as "no tags":
- * the type check runs first and rejects files that are not images.
+ * image data.
+ *
+ * Fails closed: when the file has EXIF (an `Exif` marker, or a PNG/WebP EXIF
+ * chunk) that exifr cannot read (it throws, reports parse errors, or finds
+ * nothing), the answer is true, so an unreadable block that might hold GPS is
+ * rejected. Files with no EXIF at all are false; the type check runs first and
+ * rejects files that are not images.
  */
 export async function hasGpsTags(file: Buffer): Promise<boolean> {
   if (XMP_GPS.test(file.toString("latin1"))) return true;
+  const tiff = containerExif(file);
+  const hasExif = tiff !== null || file.includes(EXIF_MARKER);
+  let out: { gps?: Record<string, unknown>; errors?: unknown[] } | undefined;
   try {
-    const tiff = containerExif(file);
-    const out = (await parse(tiff ?? file, GPS_ONLY)) as { gps?: Record<string, unknown> } | undefined;
-    return out?.gps !== undefined && Object.keys(out.gps).length > 0;
+    out = (await parse(tiff ?? file, GPS_ONLY)) as typeof out;
   } catch {
-    return false;
+    return hasExif;
   }
+  if (out?.gps !== undefined && Object.keys(out.gps).length > 0) return true;
+  const unread = out === undefined || (out.errors !== undefined && out.errors.length > 0);
+  return hasExif && unread;
 }

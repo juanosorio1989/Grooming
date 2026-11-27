@@ -1,4 +1,5 @@
 import {
+  CopyObjectCommand,
   DeleteObjectsCommand,
   GetObjectCommand,
   HeadObjectCommand,
@@ -21,6 +22,15 @@ const DELETE_BATCH = 1000;
 /** `org/{orgId}/pets/{petId}/{mediaId}`: ids only, never names or phones. */
 export function mediaObjectKey(orgId: string, petId: string, mediaId: string): string {
   return `org/${orgId}/pets/${petId}/${mediaId}`;
+}
+
+/**
+ * `org/{orgId}/uploads/{mediaId}`: the only key that ever gets a presigned PUT.
+ * `complete` copies it to `mediaObjectKey` and checks the copy, so bytes PUT
+ * after the check never reach the final key.
+ */
+export function mediaStagingKey(orgId: string, mediaId: string): string {
+  return `org/${orgId}/uploads/${mediaId}`;
 }
 
 /**
@@ -81,6 +91,13 @@ export class StorageService implements OnModuleDestroy {
       if (isNotFound(err)) return null;
       throw err;
     }
+  }
+
+  /** Server-side copy inside the bucket (keeps content type). Missing source → S3 error (404). */
+  async copy(fromKey: string, toKey: string): Promise<void> {
+    await this.s3.send(
+      new CopyObjectCommand({ Bucket: this.bucket, CopySource: `${this.bucket}/${encodeURI(fromKey)}`, Key: toKey }),
+    );
   }
 
   /** The first `n` bytes (Range GET); fewer when the object is smaller. */

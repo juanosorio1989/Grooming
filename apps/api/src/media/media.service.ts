@@ -16,7 +16,7 @@ import { RateLimitService } from "../rate-limit/rate-limit.service.js";
 import { TenancyService } from "../tenancy/tenancy.service.js";
 import { MediaAccess, type MediaActor } from "./media-access.js";
 import { hasGpsTags, sniffImageType } from "./media-check.js";
-import { StorageService, mediaObjectKey } from "./storage.service.js";
+import { StorageService, mediaObjectKey, mediaStagingKey } from "./storage.service.js";
 
 /** Kinds an owner may upload (their own pets only). */
 const CUSTOMER_KINDS: readonly MediaKind[] = ["PET_PHOTO", "VACCINE_CARD"];
@@ -24,6 +24,8 @@ const CUSTOMER_KINDS: readonly MediaKind[] = ["PET_PHOTO", "VACCINE_CARD"];
 /** Uploads per staff user per hour, per customer per day (spec security-quality). */
 const STAFF_LIMIT = { limit: 60, windowSec: 3600 };
 const CUSTOMER_LIMIT = { limit: 20, windowSec: 86_400 };
+/** `complete` holds the row lock while it copies and reads the object (≤ 10 MiB). */
+const COMPLETE_TX_TIMEOUT_MS = 60_000;
 
 const invalid = (detail: string) => new BadRequestException({ code: "MEDIA_INVALID", message: detail });
 const notFound = () => new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
@@ -35,9 +37,10 @@ export interface CreateUploadResult {
 }
 
 /**
- * Presigned uploads and downloads of pet media. The row is `PENDING` until
- * `complete` has checked the stored object (exists, size, magic bytes, no GPS
- * tags); a failed check deletes the object and the row. While `PENDING`, the
+ * Presigned uploads and downloads of pet media. Clients PUT to a staging key;
+ * the row is `PENDING` until `complete` has copied it to the final key and
+ * checked the copy (size, magic bytes, no GPS tags); a failed check deletes
+ * both objects and the row. While `PENDING`, the
  * row's `bytes` holds the declared size (hidden in the view); once `READY` it
  * holds the verified size.
  */
@@ -56,8 +59,7 @@ export class MediaService {
     if (actor.type === "CUSTOMER" && !CUSTOMER_KINDS.includes(body.kind)) {
       throw new ForbiddenException({ code: "FORBIDDEN", message: "Owners upload pet photos and vaccine cards only" });
     }
-    await this.access.assertPet(actor, body.petId);
-    if (body.visitId !== undefined) await this.access.assertVisitUpload(actor, body.petId, body.visitId, body.kind);
+    await this.access.assertMedia(actor, { kind: body.kind, petId: body.petId, visitId: body.visitId ?? null }, "upload");
 
     if (body.clientRef !== undefined) {
       const replay = await this.replay(organizationId, actor, body);
@@ -113,61 +115,81 @@ export class MediaService {
 
   private async uploadResponse(row: Media): Promise<MediaUploadResponse> {
     if (row.status === "READY") return { media: view(row), uploadUrl: null, uploadHeaders: {}, expiresAt: null };
-    const put = await this.storage.presignPut(row.objectKey, row.contentType, row.bytes!);
+    // The PUT goes to the staging key only; the final key never gets a PUT URL.
+    const put = await this.storage.presignPut(mediaStagingKey(row.organizationId, row.id), row.contentType, row.bytes!);
     return { media: view(row), uploadUrl: put.url, uploadHeaders: put.headers, expiresAt: put.expiresAt.toISOString() };
   }
 
   /**
-   * Uploader only (else 404). Checks, in order: object exists (else 400
-   * "upload not found", row stays PENDING so the client may retry the PUT);
-   * size ≤ max and equal to the declared size; magic bytes equal the declared
-   * type; no GPS tags. A failed check after the object exists deletes the
-   * object and the row and answers 400 MEDIA_INVALID with detail `size`,
-   * `type` or `gps`. Already READY → unchanged.
+   * Uploader only, and `assertMedia` must still allow it (else 404). The row
+   * is locked (`FOR UPDATE`) for the whole check, so concurrent completes run
+   * one after the other: the second sees READY (or no row) and never deletes a
+   * READY object.
+   *
+   * Steps: the staging object exists (else 400 "upload not found", row stays
+   * PENDING so the client may PUT again) → server-side copy to the final key →
+   * on the copy: size ≤ max and equal to the declared size; magic bytes equal
+   * the declared type; no GPS tags. A failed check deletes both objects and
+   * the row and answers 400 MEDIA_INVALID with detail `size`, `type` or `gps`.
+   * Success marks the row READY and drops the staging object. Bytes PUT to the
+   * staging key after the copy never reach the final key. Already READY →
+   * unchanged.
    */
   async complete(actor: MediaActor, mediaId: string): Promise<MediaView> {
     const organizationId = await this.tenancy.getOrgId();
-    const row = await this.prisma.media.findFirst({
-      where: { id: mediaId, organizationId, uploadedByType: actor.type, uploadedById: actor.sub },
-    });
-    if (!row) throw notFound();
-    await this.access.assertPet(actor, row.petId); // also 401 for a deleted customer
-    if (row.status === "READY") return view(row);
+    const outcome = await this.prisma.$transaction(
+      async (tx): Promise<{ ok: MediaView } | { fail: string }> => {
+        const locked = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id FROM media WHERE id = ${mediaId}::uuid AND organization_id = ${organizationId}::uuid FOR UPDATE`;
+        if (locked.length === 0) throw notFound();
+        const row = await tx.media.findUniqueOrThrow({ where: { id: mediaId } });
+        if (row.uploadedByType !== actor.type || row.uploadedById !== actor.sub) throw notFound();
+        await this.access.assertMedia(actor, { kind: row.kind, petId: row.petId, visitId: row.visitId }, "complete");
+        if (row.status === "READY") return { ok: view(row) };
 
-    const head = await this.storage.head(row.objectKey);
-    if (!head) throw invalid("upload not found");
-    const reason = await this.verify(row, head.bytes);
-    if (reason) {
-      await this.storage.deleteMany([row.objectKey]);
-      await this.prisma.media.deleteMany({ where: { id: row.id, status: "PENDING" } });
-      throw invalid(reason);
-    }
-    const done = await this.prisma.media.updateMany({ where: { id: row.id, status: "PENDING" }, data: { status: "READY", bytes: head.bytes } });
-    if (done.count === 0) {
-      // A concurrent complete got there first (it ran the same checks on the same object).
-      const now = await this.prisma.media.findFirst({ where: { id: row.id, organizationId, status: "READY" } });
-      if (!now) throw notFound();
-      return view(now);
-    }
-    return view(await this.prisma.media.findUniqueOrThrow({ where: { id: row.id } }));
+        const staging = mediaStagingKey(organizationId, row.id);
+        if (!(await this.storage.head(staging))) return { fail: "upload not found" };
+        await this.storage.copy(staging, row.objectKey);
+        const reason = await this.verify(row);
+        if (reason) {
+          await this.storage.deleteMany([row.objectKey, staging]);
+          await tx.media.delete({ where: { id: row.id } });
+          return { fail: reason };
+        }
+        const stored = await this.storage.head(row.objectKey);
+        const done = await tx.media.update({ where: { id: row.id }, data: { status: "READY", bytes: stored!.bytes } });
+        return { ok: view(done) };
+      },
+      // Reads up to 10 MiB from S3 while the row is locked.
+      { timeout: COMPLETE_TX_TIMEOUT_MS, maxWait: COMPLETE_TX_TIMEOUT_MS },
+    );
+    if ("fail" in outcome) throw invalid(outcome.fail);
+    // Best effort after commit: a leftover staging object is harmless (stale cleanup, Task 4).
+    await this.storage.deleteMany([mediaStagingKey(organizationId, mediaId)]).catch(() => undefined);
+    return outcome.ok;
   }
 
-  /** The first failed check (`size`, `type`, `gps`), or null when the object is acceptable. */
-  private async verify(row: Media, storedBytes: number): Promise<"size" | "type" | "gps" | null> {
-    if (storedBytes > MEDIA_MAX_BYTES || storedBytes !== row.bytes) return "size";
+  /** Checks the copied (final) object: the first failed check (`size`, `type`, `gps`), or null when acceptable. */
+  private async verify(row: Media): Promise<"size" | "type" | "gps" | null> {
+    const head = await this.storage.head(row.objectKey);
+    if (!head || head.bytes > MEDIA_MAX_BYTES || head.bytes !== row.bytes) return "size";
     // The whole object (at most 10 MiB, checked above): WebP and HEIC may keep EXIF after the image data.
-    const file = await this.storage.readStart(row.objectKey, storedBytes);
+    const file = await this.storage.readStart(row.objectKey, head.bytes);
     if (sniffImageType(file) !== row.contentType) return "type";
     if (await hasGpsTags(file)) return "gps";
     return null;
   }
 
-  /** Presigned GET for anyone `assertPet` allows. Unknown, other org or PENDING → 404. */
+  /**
+   * Presigned GET for anyone `assertMedia(…, "read")` allows (customers see
+   * visit photos only after the report is published). Unknown, other org or
+   * PENDING → 404.
+   */
   async url(actor: MediaActor, mediaId: string): Promise<MediaUrl> {
     const organizationId = await this.tenancy.getOrgId();
     const row = await this.prisma.media.findFirst({ where: { id: mediaId, organizationId, status: "READY" } });
     if (!row) throw notFound();
-    await this.access.assertPet(actor, row.petId);
+    await this.access.assertMedia(actor, { kind: row.kind, petId: row.petId, visitId: row.visitId }, "read");
     const get = await this.storage.presignGet(row.objectKey);
     return { url: get.url, expiresAt: get.expiresAt.toISOString() };
   }

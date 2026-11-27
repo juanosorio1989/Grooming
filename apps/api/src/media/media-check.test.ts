@@ -70,7 +70,8 @@ describe("hasGpsTags", () => {
     expect(sniffImageType(webp(gpsTiff()))).toBe("image/webp");
     expect(await hasGpsTags(webp(gpsTiff()))).toBe(true);
     expect(await hasGpsTags(webp(Buffer.concat([Buffer.from("Exif\0\0", "latin1"), gpsTiff()])))).toBe(true);
-    expect(await hasGpsTags(webp(Buffer.alloc(8)))).toBe(false);
+    // An EXIF chunk that cannot be read fails closed (see "fail closed" below).
+    expect(await hasGpsTags(webp(Buffer.alloc(8)))).toBe(true);
   });
 
   it("true for a location left in an XMP packet", async () => {
@@ -84,5 +85,24 @@ describe("hasGpsTags", () => {
     expect(await hasGpsTags(fixture("not-image.txt"))).toBe(false);
     const random = Buffer.from(Array.from({ length: 512 }, (_, i) => (i * 73 + 41) % 256));
     expect(await hasGpsTags(random)).toBe(false);
+  });
+
+  describe("fail closed: unreadable EXIF counts as GPS", () => {
+    const ftyp = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypheic\0\0\0\0mif1heic", "latin1")]);
+
+    it("true for a HEIC whose EXIF block exifr cannot parse", async () => {
+      const broken = Buffer.concat([ftyp, Buffer.from("Exif\0\0MM\0\x2a", "latin1"), Buffer.alloc(8, 0xff)]);
+      expect(sniffImageType(broken)).toBe("image/heic");
+      expect(await hasGpsTags(broken)).toBe(true);
+    });
+
+    it("true for a HEIC that names an Exif item exifr cannot find", async () => {
+      const meta = Buffer.concat([Buffer.from([0, 0, 0, 40]), Buffer.from("meta", "latin1"), Buffer.alloc(4), Buffer.from([0, 0, 0, 0xff]), Buffer.from("iinfExif", "latin1"), Buffer.alloc(20, 0xee)]);
+      expect(await hasGpsTags(Buffer.concat([ftyp, meta]))).toBe(true);
+    });
+
+    it("false for a HEIC with no EXIF marker at all", async () => {
+      expect(await hasGpsTags(Buffer.concat([ftyp, Buffer.alloc(64, 0xee)]))).toBe(false);
+    });
   });
 });

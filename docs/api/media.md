@@ -4,7 +4,11 @@ Paths under `/v1`. Contracts: `packages/contracts/src/media.ts`. Code: `apps/api
 
 Files go straight from the client to S3 (SeaweedFS locally, R2 in production) through presigned
 URLs; the API never proxies bytes and never hands out a public URL. One private bucket
-(`S3_BUCKET`, default `pet-media`). Object key: `org/{orgId}/pets/{petId}/{mediaId}` (ids only).
+(`S3_BUCKET`, default `pet-media`). Keys hold ids only:
+
+- staging key `org/{orgId}/uploads/{mediaId}`: the only key that ever gets a presigned PUT;
+- final key `org/{orgId}/pets/{petId}/{mediaId}` (`media.object_key`): written only by `complete`
+  (server-side copy), the only key that gets a presigned GET.
 
 `MediaView`: `id, kind, status (PENDING|READY), contentType, bytes, petId, visitId, createdAt`.
 `bytes` is null until `READY`.
@@ -16,45 +20,65 @@ Types: `image/jpeg`, `image/png`, `image/webp`, `image/heic`. Size: 1 … 10 485
 
 1. `POST /media/uploads` `{ kind, petId, visitId?, contentType, bytes, clientRef? }` →
    `201 { media, uploadUrl, uploadHeaders, expiresAt }`. The row is `PENDING`.
-2. Client `PUT uploadUrl` with `uploadHeaders` (`Content-Type`) and the file as body, within 300 s.
-   `Content-Type` and `Content-Length` are signed: a different type or size is refused by S3.
-3. `POST /media/:id/complete` → `200 MediaView` (`READY`).
+2. Client `PUT uploadUrl` (the staging key) with `uploadHeaders` (`Content-Type`) and the file as
+   body, within 300 s. `Content-Type` and `Content-Length` are signed: a different type or size is
+   refused by S3.
+3. `POST /media/:id/complete` → `200 MediaView` (`READY`). The server copies the staging object to
+   the final key and checks the copy, so bytes PUT again through a still-valid URL after `complete`
+   never reach what `url` serves.
 4. `GET /media/:id/url` → `200 { url, expiresAt }`, a presigned GET valid 600 s.
 
 ## Who may call
 
-Every route needs a token (customer or any staff role); none is `401`. A deleted customer's
-token is `401`. Pet visibility (`MediaAccess.assertPet`, else `404`):
+Every route needs a token (customer or any staff role); none is `401`. A token of another
+organization is `401`; a deleted customer's token is `401`. One check, `MediaAccess.assertMedia`,
+serves create, complete and url; every miss is `404`. The pet must be live (not soft-deleted) in
+the organization for everyone, so a pet deleted after `READY` hides its media.
 
-- customer: own, non-deleted pets;
-- OWNER, RECEPTION: any non-deleted pet of the organization;
-- EMPLOYEE: `PetAccessService.employeeCanSee` (a segment of theirs today, see [Pets](pets.md)).
+- Customer: own pets. `PET_PHOTO`/`VACCINE_CARD` any time; `BEFORE`/`AFTER`/`STEP` only for `url`,
+  and only once the visit's report is published (`pet_visit.report_published_at`); photos belong
+  to the report card, the live timeline shows none.
+- OWNER, RECEPTION: any pet of the organization; visit kinds need the visit in the organization.
+- EMPLOYEE:
+  - `PET_PHOTO`/`VACCINE_CARD`: the pet scope, `PetAccessService.employeeCanSee` (a segment of
+    theirs today, see [Pets](pets.md));
+  - `BEFORE`/`AFTER`/`STEP`: the visit scope, `employeeVisitWhere` in
+    `apps/api/src/visits/employee-visit-scope.ts` (a segment of theirs on the visit, visit not
+    `CANCELLED`/`NO_SHOW`, any day, so a late offline sync still lands);
+  - `url`: either scope.
 
 | Route | Rule |
 |---|---|
-| `POST /media/uploads` | Customer: `PET_PHOTO`/`VACCINE_CARD` only (other kinds `403`), own pets. Staff: any kind. Visit kinds: the visit must exist in the organization (else `404`; EMPLOYEE also needs a segment of theirs on it, any day, else `404`), belong to `petId` and be in an allowed status (else `400 MEDIA_INVALID`). |
-| `POST /media/:id/complete` | Uploader only (same actor type and id), and the pet still visible; else `404`. |
-| `GET /media/:id/url` | Anyone who may see the pet. Unknown, other organization or `PENDING` → `404`. |
+| `POST /media/uploads` | Customer: `PET_PHOTO`/`VACCINE_CARD` only (other kinds `403`), own pets. Staff: any kind, per the scopes above (else `404`). Visit kinds: the visit must also belong to `petId` and be in an allowed status, else `400 MEDIA_INVALID`. |
+| `POST /media/:id/complete` | Uploader only (same actor type and id), and `assertMedia` still allows it; else `404`. The status window is not re-checked. |
+| `GET /media/:id/url` | `assertMedia` read rules above. Unknown, other organization or `PENDING` → `404`. |
 
 Visit statuses per kind: `BEFORE` in `BOOKED`, `RECEIVED`, `IN_PROGRESS` (reception can take it
 before marking Received); `AFTER` and `STEP` in `RECEIVED`, `IN_PROGRESS`, `READY`.
 
 ## `complete` checks
 
-In order:
+The media row is locked (`SELECT … FOR UPDATE`) for the whole check, so concurrent completes run
+one after the other: the second sees `READY` (`200`, unchanged) or, after a rejection, no row
+(`404`); none deletes a `READY` object. In order:
 
-1. The object exists, else `400 MEDIA_INVALID` detail `upload not found`; the row stays `PENDING`
-   so the client may PUT again (the purge worker drops `PENDING` rows after 24 h, Task 4).
-2. Size ≤ 10 MiB and equal to the declared `bytes`, else detail `size`.
-3. Magic bytes match the declared type (JPEG `FF D8 FF`, PNG signature, WebP `RIFF…WEBP`, HEIC
+1. The staging object exists, else `400 MEDIA_INVALID` detail `upload not found`; the row stays
+   `PENDING` so the client may PUT again (the purge worker drops `PENDING` rows and both keys after
+   24 h, Task 4).
+2. Server-side copy staging → final key. Checks 3–5 read the final object only.
+3. Size ≤ 10 MiB and equal to the declared `bytes`, else detail `size`.
+4. Magic bytes match the declared type (JPEG `FF D8 FF`, PNG signature, WebP `RIFF…WEBP`, HEIC
    `ftyp` brand `heic`/`heix`/`mif1`), else detail `type`.
-4. No location metadata: no tag in an EXIF GPS IFD (JPEG, HEIC, PNG `eXIf`, WebP `EXIF`) and no
-   `GPSLatitude`/`GPSLongitude` in an XMP packet, else detail `gps`. Clients strip EXIF before
-   upload; this is the server-side re-check.
+5. No location metadata: no tag in an EXIF GPS IFD (JPEG, HEIC, PNG `eXIf`, WebP `EXIF`) and no
+   `GPSLatitude`/`GPSLongitude` in an XMP packet, else detail `gps`. Fails closed: EXIF that exifr
+   cannot read (it throws, reports parse errors or finds nothing although an `Exif` marker or an
+   EXIF chunk is present) counts as GPS. Clients strip EXIF before upload; this is the server-side
+   re-check.
 
-A failed check 2–4 deletes the object and the row. The whole object is read for checks 3–4
-(at most 10 MiB) because WebP and HEIC may store metadata after the image data. Already `READY` →
-`200` unchanged.
+A failed check 3–5 deletes both objects and the row. Success marks the row `READY` with the
+verified size, then drops the staging object (best effort; a leftover is harmless). The whole
+object is read for checks 4–5 (at most 10 MiB) because WebP and HEIC may store metadata after the
+image data. Already `READY` → `200` unchanged.
 
 ## Idempotency (`clientRef`)
 
@@ -77,8 +101,20 @@ and a kind in `kinds`, locked `FOR SHARE`; else `400 MEDIA_INVALID`. Used when a
 a pet, a vaccine, a step or an observation, so a photo of one pet never lands on another pet's
 report card.
 
-`StorageService` is the only S3 user: `presignPut`, `presignGet`, `head`, `readStart`,
-`deleteMany` (batches of 1000, missing keys ignored).
+`StorageService` is the only S3 user: `presignPut`, `presignGet`, `head`, `readStart`, `copy`,
+`deleteMany` (batches of 1000, missing keys ignored). Key helpers: `mediaObjectKey`,
+`mediaStagingKey`.
+
+The EMPLOYEE visit scope `employeeVisitWhere(staffId)` (`apps/api/src/visits/employee-visit-scope.ts`)
+is the one definition; the visit module reuses it.
+
+## Production versioning
+
+Production (R2) keeps bucket versioning on, so an overwritten or deleted object (a re-PUT staging
+upload, a rejected GPS file, deleted media) survives as a noncurrent version until a lifecycle rule
+expires it. That rule (noncurrent versions within 1 day) and the bucket CORS for browser PUT/GET
+are Plan 09 work (see `docs/handoff.md`, carry-over). A staging upload re-PUT after `complete`
+stays under `org/{orgId}/uploads/` until deleted; it is never served.
 
 ## Test fixtures
 

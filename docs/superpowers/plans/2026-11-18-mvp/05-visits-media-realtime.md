@@ -234,11 +234,14 @@ conclusions), because this branch writes production data and deletes files.
   // media-access.ts
   export type MediaActor = { type: "CUSTOMER"; sub: string } | { type: "STAFF"; sub: string; role: StaffRole };
   @Injectable() export class MediaAccess {
-    /** 404 unless the actor may see the pet: customer → own non-deleted pet; OWNER/RECEPTION → org pet; EMPLOYEE → employeeCanSee. */
-    assertPet(actor: MediaActor, petId: string): Promise<void>
-    /** For visit kinds: visit belongs to petId, org, and its status allows the kind (BEFORE: BOOKED/RECEIVED/IN_PROGRESS; AFTER, STEP: RECEIVED/IN_PROGRESS/READY); else 400 MEDIA_INVALID. EMPLOYEE also needs a segment on the visit (404). */
-    assertVisitUpload(actor: MediaActor, petId: string, visitId: string, kind: MediaKind): Promise<void>
+    // Review fix round 1 replaced assertPet/assertVisitUpload with one check (docs/api/media.md "Who may call"):
+    /** create/complete/url; 404 unless allowed. Pet live for all. Customer → own pet; visit kinds only for "read" after report publish.
+     *  OWNER/RECEPTION → org pet/visit. EMPLOYEE → PET_PHOTO/VACCINE_CARD via employeeCanSee, visit kinds via employeeVisitWhere
+     *  (apps/api/src/visits/employee-visit-scope.ts), "read" via either. "upload" of a visit kind: visit of petId and status window
+     *  (BEFORE: BOOKED/RECEIVED/IN_PROGRESS; AFTER, STEP: RECEIVED/IN_PROGRESS/READY), else 400 MEDIA_INVALID. */
+    assertMedia(actor: MediaActor, target: { kind: MediaKind; petId: string; visitId: string | null }, op: "upload" | "complete" | "read"): Promise<void>
   }
+  // PUTs go to mediaStagingKey(orgId, mediaId) = org/{orgId}/uploads/{mediaId}; complete locks the row, copies to the final key, checks the copy.
   // media.service.ts
   @Injectable() export class MediaService {
     createUpload(actor: MediaActor, body: MediaUpload): Promise<MediaUploadResponse>
@@ -248,7 +251,7 @@ conclusions), because this branch writes production data and deletes files.
     assertAttachable(tx: Prisma.TransactionClient, orgId: string, mediaId: string, want: { petId: string; visitId?: string; kinds: MediaKind[] }): Promise<void>
   }
   ```
-- Routes: `POST /media/uploads` (customer: `PET_PHOTO`/`VACCINE_CARD` of own pets, else 403; any staff role: any kind) → `201`; replay of the same `clientRef` by the same uploader → `200` with the same media (fresh PUT URL if still `PENDING`). `POST /media/:id/complete` (uploader only, else 404) → `200 MediaView`; already `READY` → `200` unchanged. `GET /media/:id/url` (anyone `assertPet` allows; `PENDING` → 404) → `200 MediaUrl`.
+- Routes: `POST /media/uploads` (customer: `PET_PHOTO`/`VACCINE_CARD` of own pets, else 403; any staff role: any kind) → `201`; replay of the same `clientRef` by the same uploader → `200` with the same media (fresh PUT URL if still `PENDING`). `POST /media/:id/complete` (uploader only, else 404) → `200 MediaView`; already `READY` → `200` unchanged. `GET /media/:id/url` (anyone `assertMedia(…, "read")` allows; `PENDING` → 404) → `200 MediaUrl`.
 - `complete` order: `head` (missing → `400 MEDIA_INVALID` "upload not found", row stays `PENDING`) → bytes ≤ max and equal to the declared bytes → `readStart` → `sniffImageType` equals the declared type → `hasGpsTags` false. Any failure after the object exists: `deleteMany([key])`, delete the row, `400 MEDIA_INVALID` with `detail` naming the reason (`size`, `type`, `gps`). Success: `status READY`, `bytes`.
 - Rate limits on `createUpload` (new rows only, not replays): key `media:staff:{sub}` 60 per 3600 s; `media:customer:{sub}` 20 per 86400 s → `429 RATE_LIMITED`.
 
@@ -289,6 +292,7 @@ conclusions), because this branch writes production data and deletes files.
   @Injectable() export class MediaPurgeWorker {   // HoldSweeper pattern, MEDIA_PURGE_INTERVAL_MS, advisory lock hashtext('media-purge')
     /** Up to 50 unprocessed `media.purge` outbox rows (FOR UPDATE SKIP LOCKED, oldest first): deleteMany(payload.objectKeys) then processed_at = now.
      *  A storage error leaves the row unprocessed (retried next tick). Then PENDING media older than MEDIA_STALE_PENDING_MS: delete objects and rows (max 200).
+     *  Stale cleanup deletes both keys of each row: the final `objectKey` and the staging key `mediaStagingKey(orgId, id)` (`org/{orgId}/uploads/{id}`, Task 3 fix).
      *  Returns { events, stale }. */
     runOnce(now?: Date): Promise<{ events: number; stale: number }>
   }
@@ -301,7 +305,7 @@ conclusions), because this branch writes production data and deletes files.
   - owner sets `photoMediaId` to a READY `PET_PHOTO` of the same pet → 200, `GET /me/pets/:id` shows it; to a photo of another pet → 400 `MEDIA_INVALID`; to a `PENDING` media → 400; to a `VACCINE_CARD` → 400.
   - staff vaccine `cardMediaId` set to a READY `VACCINE_CARD` → 200.
   - `DELETE /staff/media/:id` on an `AFTER` of a `READY` visit → 204, row gone, one `media.purge` outbox row with its key, an observation that pointed at it now has `mediaId: null`; on a `PET_PHOTO` → 400 `VALIDATION_FAILED`; 25 h after publish → 409 `REPORT_LOCKED`; EMPLOYEE deleting someone else's upload → 403.
-  - purge worker: an outbox row with two uploaded keys → `runOnce` → both `head` null, `processed_at` set, `events: 1`; a `PENDING` row created 25 h ago → deleted, `stale: 1`; a `PENDING` row 1 h old → kept; a storage failure (override `StorageService.deleteMany` to throw) → `processed_at` stays null.
+  - purge worker: an outbox row with two uploaded keys → `runOnce` → both `head` null, `processed_at` set, `events: 1`; a `PENDING` row created 25 h ago (object PUT to its staging key) → row deleted and staging `head` null, `stale: 1`; a `PENDING` row 1 h old → kept; a storage failure (override `StorageService.deleteMany` to throw) → `processed_at` stays null.
   - `DELETE /me` then `runOnce` → the customer's pet photo object is gone from storage (end-to-end of the 04b carry-over).
   - export lists a READY photo with a `url` that answers 200.
 - [ ] **Step 2: Run** `pnpm --filter @grooming/api test:int -- media-lifecycle`. Expected: FAIL.
@@ -659,7 +663,7 @@ conclusions), because this branch writes production data and deletes files.
   - `GET /track/:token/media/:mediaId` (`@Public`) → `200 MediaUrl`; the media must be `BEFORE`/`AFTER`/`STEP`, `READY`, on a visit of this appointment whose report is published; else 404.
   - `GET /me/appointments/:id/tracking` and `/tracking/stream` (`@CustomerAuth`, own appointment, `assertActiveCustomer`) → same view / stream.
   - `GET /me/pets/:id/history` (`@CustomerAuth`, own pet) → `PetHistory`, newest first, visits `PICKED_UP` or `READY` (reports published) plus in-progress visits without report. Media URLs come from `GET /media/:id/url` (customer may read media of own pets).
-  - `MediaAccess.assertPet` for customers also allows visit kinds of their own pet only when the visit's report is published (`BEFORE` once checked in).
+  - Already done in Task 3 (review ruling): `MediaAccess.assertMedia` lets customers read visit kinds of their own pet only once the visit's report is published (all of `BEFORE`/`AFTER`/`STEP`; no earlier `BEFORE` exception).
 
 - [ ] **Step 1: Write the failing tests**
   - `tracking-link.service.test.ts`: sign → verify round trip; one changed character in the signature → null; another secret → null; `exp` passed → null; `expiryFor(2026-03-07 15:00 ET)` = 2026-03-14 23:59:59.999 ET-equivalent end-of-day + 7 days across the DST change (assert the UTC instant).

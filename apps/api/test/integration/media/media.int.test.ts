@@ -4,7 +4,7 @@ import { join } from "node:path";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MediaService } from "../../../src/media/media.service.js";
-import { StorageService, mediaObjectKey } from "../../../src/media/storage.service.js";
+import { StorageService, mediaObjectKey, mediaStagingKey } from "../../../src/media/storage.service.js";
 import { createIntegrationApp, resetState } from "../app.js";
 import { createPetVisit, createStaff, seedFixture, type Fixture } from "../helpers.js";
 import { customerToken, staffToken } from "../tokens.js";
@@ -39,6 +39,33 @@ describe("media uploads (real S3)", () => {
   const petPhoto = (data: Buffer, over: Body = {}): Body => ({ kind: "PET_PHOTO", petId: f.petId, contentType: "image/jpeg", bytes: data.length, ...over });
   const visitStatus = (id: string, status: "BOOKED" | "RECEIVED" | "IN_PROGRESS" | "READY" | "PICKED_UP") =>
     ctx.prisma.petVisit.update({ where: { id }, data: { status } });
+  const segment = (visit: { id: string; appointmentId: string }, staffUserId: string, startsAt: Date) =>
+    ctx.prisma.appointmentSegment.create({
+      data: {
+        organizationId: f.orgId,
+        appointmentId: visit.appointmentId,
+        petVisitId: visit.id,
+        stage: "BATH",
+        serviceId: f.serviceId,
+        staffUserId,
+        startsAt,
+        endsAt: new Date(startsAt.getTime() + 30 * 60_000),
+        blockEndsAt: new Date(startsAt.getTime() + 30 * 60_000),
+        durationMin: 30,
+        priceCents: 4000,
+        occupies: true,
+      },
+    });
+  /** create → PUT → complete; returns the media id. */
+  const uploadReady = async (t: string, body: Body, data: Buffer = JPG): Promise<string> => {
+    const res = await create(t, body);
+    expect(res.status).toBe(201);
+    expect((await put(res, data)).status).toBe(200);
+    const done = await complete(t, res.body.media.id);
+    expect(done.status).toBe(200);
+    return res.body.media.id as string;
+  };
+  const yesterday = () => new Date(Date.now() - 30 * 3600_000);
 
   beforeEach(async () => {
     ctx = await createIntegrationApp();
@@ -99,6 +126,7 @@ describe("media uploads (real S3)", () => {
     expect((await fetch(res.body.uploadUrl, { method: "PUT", headers: res.body.uploadHeaders, body: new Uint8Array(bigger) })).ok).toBe(false);
     expect((await fetch(res.body.uploadUrl, { method: "PUT", headers: { "Content-Type": "image/png" }, body: new Uint8Array(JPG) })).ok).toBe(false);
     expect(await storage.head(mediaObjectKey(f.orgId, f.petId, res.body.media.id))).toBeNull();
+    expect(await storage.head(mediaStagingKey(f.orgId, res.body.media.id))).toBeNull();
   });
 
   it("anonymous → 401 on every route; customer BEFORE → 403; another customer's pet → 404", async () => {
@@ -123,12 +151,15 @@ describe("media uploads (real S3)", () => {
     const res = await create(customer, petPhoto(PNG));
     expect((await put(res, PNG)).status).toBe(200);
     const key = mediaObjectKey(f.orgId, f.petId, res.body.media.id);
-    expect(await storage.head(key)).not.toBeNull();
+    const staging = mediaStagingKey(f.orgId, res.body.media.id);
+    expect(await storage.head(staging)).not.toBeNull(); // the PUT lands on the staging key
+    expect(await storage.head(key)).toBeNull();
     const done = await complete(customer, res.body.media.id);
     expect(done.status).toBe(400);
     expect(done.body).toMatchObject({ code: "MEDIA_INVALID", detail: "type" });
     expect(await ctx.prisma.media.findUnique({ where: { id: res.body.media.id } })).toBeNull();
     expect(await storage.head(key)).toBeNull();
+    expect(await storage.head(staging)).toBeNull();
   });
 
   it("complete on a text file declared as image/png → 400 type", async () => {
@@ -147,19 +178,22 @@ describe("media uploads (real S3)", () => {
     expect(done.body).toMatchObject({ code: "MEDIA_INVALID", detail: "gps" });
     expect(await ctx.prisma.media.count()).toBe(0);
     expect(await storage.head(mediaObjectKey(f.orgId, f.petId, res.body.media.id))).toBeNull();
+    expect(await storage.head(mediaStagingKey(f.orgId, res.body.media.id))).toBeNull();
   });
 
   it("an object whose size differs from the declared bytes → 400 size, row and object gone", async () => {
     const res = await create(customer, petPhoto(JPG));
     const id = res.body.media.id as string;
     const key = mediaObjectKey(f.orgId, f.petId, id);
+    const staging = mediaStagingKey(f.orgId, id);
     // Simulates a store that does not enforce the signed Content-Length: the server writes a bigger object.
-    const other = await storage.presignPut(key, "image/jpeg", JPG.length + 10);
+    const other = await storage.presignPut(staging, "image/jpeg", JPG.length + 10);
     expect((await fetch(other.url, { method: "PUT", headers: other.headers, body: new Uint8Array(Buffer.concat([JPG, Buffer.alloc(10)])) })).status).toBe(200);
     const done = await complete(customer, id);
     expect(done.body).toMatchObject({ status: 400, code: "MEDIA_INVALID", detail: "size" });
     expect(await ctx.prisma.media.count()).toBe(0);
     expect(await storage.head(key)).toBeNull();
+    expect(await storage.head(staging)).toBeNull();
   });
 
   it("complete before the PUT → 400 upload not found, row still PENDING", async () => {
@@ -237,6 +271,159 @@ describe("media uploads (real S3)", () => {
     expect((await create(employee, petPhoto(JPG))).status).toBe(201);
     const other = await staffToken(ctx.app, { sub: f.staffB, org: f.orgId, role: "EMPLOYEE" });
     expect((await create(other, petPhoto(JPG, { kind: "STEP", visitId: visitA.id }))).status).toBe(404);
+  });
+
+  it("the PUT goes to a staging key; complete copies it to the final key; a later re-PUT never changes the served bytes", async () => {
+    const res = await create(customer, petPhoto(JPG));
+    const id = res.body.media.id as string;
+    const key = mediaObjectKey(f.orgId, f.petId, id);
+    const staging = mediaStagingKey(f.orgId, id);
+    expect(staging).toBe(`org/${f.orgId}/uploads/${id}`);
+    expect(new URL(res.body.uploadUrl).pathname.endsWith(`/${staging}`)).toBe(true);
+    expect((await put(res, JPG)).status).toBe(200);
+    expect(await storage.head(key)).toBeNull();
+    expect((await complete(customer, id)).status).toBe(200);
+    expect(await storage.head(key)).not.toBeNull();
+    expect(await storage.head(staging)).toBeNull(); // dropped after the copy
+
+    // Same size and type, different bytes, through the still-valid PUT URL.
+    const evil = Buffer.from(JPG);
+    evil.fill(0x41, 20, 40);
+    expect((await put(res, evil)).status).toBe(200);
+    expect((await complete(customer, id)).body).toMatchObject({ status: "READY", bytes: JPG.length });
+    const got = await fetch((await urlOf(customer, id)).body.url);
+    expect(Buffer.from(await got.arrayBuffer()).equals(JPG)).toBe(true);
+    await storage.deleteMany([key, staging]);
+  });
+
+  it("two concurrent completes: one READY, the object stays, no 500; on a rejected file one 400 and one 404", async () => {
+    const res = await create(customer, petPhoto(JPG));
+    const id = res.body.media.id as string;
+    await put(res, JPG);
+    const both = await Promise.all([complete(customer, id), complete(customer, id)]);
+    expect(both.map((r) => r.status)).toEqual([200, 200]);
+    expect(both[0]!.body).toEqual(both[1]!.body);
+    expect(both[0]!.body).toMatchObject({ status: "READY", bytes: JPG.length });
+    expect(await storage.head(mediaObjectKey(f.orgId, f.petId, id))).not.toBeNull();
+    expect((await fetch((await urlOf(customer, id)).body.url)).status).toBe(200);
+
+    const bad = await create(customer, petPhoto(GPS_JPG));
+    await put(bad, GPS_JPG);
+    const racing = await Promise.all([complete(customer, bad.body.media.id), complete(customer, bad.body.media.id)]);
+    expect(racing.map((r) => r.status).sort()).toEqual([400, 404]);
+    expect(await storage.head(mediaObjectKey(f.orgId, f.petId, bad.body.media.id))).toBeNull();
+    await storage.deleteMany([mediaObjectKey(f.orgId, f.petId, id)]);
+  });
+
+  it("EMPLOYEE visit scope: a segment yesterday allows STEP create, complete and url; PET_PHOTO outside the pet scope → 404", async () => {
+    const employee = await staffToken(ctx.app, { sub: f.staffA, org: f.orgId, role: "EMPLOYEE" });
+    const visit = await createPetVisit(ctx.prisma, f);
+    await visitStatus(visit.id, "IN_PROGRESS");
+    await segment(visit, f.staffA, yesterday());
+    const id = await uploadReady(employee, petPhoto(JPG, { kind: "STEP", visitId: visit.id }));
+    expect((await urlOf(employee, id)).status).toBe(200);
+    // No segment today, so the pet scope (employeeCanSee) does not hold.
+    expect((await create(employee, petPhoto(JPG))).status).toBe(404);
+    // Another employee has neither scope.
+    const other = await staffToken(ctx.app, { sub: f.staffB, org: f.orgId, role: "EMPLOYEE" });
+    expect((await urlOf(other, id)).status).toBe(404);
+  });
+
+  it("EMPLOYEE: a pet photo with today's segment completes and is readable; url of a visit photo via the pet scope", async () => {
+    const employee = await staffToken(ctx.app, { sub: f.staffB, org: f.orgId, role: "EMPLOYEE" });
+    const visit = await createPetVisit(ctx.prisma, f);
+    await visitStatus(visit.id, "IN_PROGRESS");
+    const stepByOwner = await uploadReady(owner, petPhoto(JPG, { kind: "STEP", visitId: visit.id }));
+    expect((await urlOf(employee, stepByOwner)).status).toBe(404);
+    const other = await createPetVisit(ctx.prisma, f);
+    await segment(other, f.staffB, new Date()); // today, on another visit of the same pet
+    const photo = await uploadReady(employee, petPhoto(JPG));
+    expect((await urlOf(employee, photo)).status).toBe(200);
+    expect((await urlOf(employee, stepByOwner)).status).toBe(200); // pet scope
+  });
+
+  it("EMPLOYEE: a visit that is NO_SHOW or CANCELLED is out of scope (404)", async () => {
+    const employee = await staffToken(ctx.app, { sub: f.staffA, org: f.orgId, role: "EMPLOYEE" });
+    const visit = await createPetVisit(ctx.prisma, f);
+    await visitStatus(visit.id, "IN_PROGRESS");
+    await segment(visit, f.staffA, yesterday());
+    const id = await uploadReady(employee, petPhoto(JPG, { kind: "STEP", visitId: visit.id }));
+    const pending = await create(employee, petPhoto(JPG, { kind: "STEP", visitId: visit.id }));
+    expect(pending.status).toBe(201);
+    await put(pending, JPG);
+    for (const status of ["NO_SHOW", "CANCELLED"] as const) {
+      await ctx.prisma.petVisit.update({ where: { id: visit.id }, data: { status } });
+      expect((await create(employee, petPhoto(JPG, { kind: "STEP", visitId: visit.id }))).status).toBe(404);
+      expect((await urlOf(employee, id)).status).toBe(404);
+      expect((await complete(employee, pending.body.media.id)).status).toBe(404);
+    }
+    expect((await urlOf(owner, id)).status).toBe(200);
+  });
+
+  it("customer: visit photos only once the report is published; own pet photos any time", async () => {
+    const visit = await createPetVisit(ctx.prisma, f);
+    await visitStatus(visit.id, "IN_PROGRESS");
+    const step = await uploadReady(reception, petPhoto(JPG, { kind: "STEP", visitId: visit.id }));
+    const photo = await uploadReady(reception, petPhoto(JPG));
+    expect((await urlOf(customer, step)).status).toBe(404);
+    expect((await urlOf(customer, photo)).status).toBe(200);
+    await ctx.prisma.petVisit.update({ where: { id: visit.id }, data: { status: "READY", reportPublishedAt: new Date() } });
+    expect((await urlOf(customer, step)).status).toBe(200);
+    const c2Token = await customerToken(ctx.app, { sub: (await ctx.prisma.pet.findUniqueOrThrow({ where: { id: otherPetId } })).customerId, org: f.orgId });
+    expect((await urlOf(c2Token, step)).status).toBe(404);
+  });
+
+  it("media of another organization → 404 on complete and url; another organization's token → 401", async () => {
+    const org2 = await ctx.prisma.organization.create({ data: { name: "Other", slug: "other-salon", defaultLocale: "en" } });
+    const cust2 = await ctx.prisma.customer.create({ data: { organizationId: org2.id, phoneE164: "+13055550300", name: "Cy", locale: "en", createdVia: "ONLINE" } });
+    const pet2 = await ctx.prisma.pet.create({ data: { organizationId: org2.id, customerId: cust2.id, name: "Rex", species: "DOG", breed: "Pug" } });
+    const row = (status: "PENDING" | "READY") => {
+      const id = randomUUID();
+      return ctx.prisma.media.create({
+        data: {
+          id,
+          organizationId: org2.id,
+          kind: "PET_PHOTO",
+          objectKey: mediaObjectKey(org2.id, pet2.id, id),
+          contentType: "image/jpeg",
+          bytes: JPG.length,
+          petId: pet2.id,
+          uploadedByType: "STAFF",
+          uploadedById: ownerId, // even with the same uploader id
+          status,
+        },
+      });
+    };
+    const pending = await row("PENDING");
+    const ready = await row("READY");
+    expect((await complete(owner, pending.id)).status).toBe(404);
+    expect((await urlOf(owner, ready.id)).status).toBe(404);
+    expect((await urlOf(reception, ready.id)).status).toBe(404);
+    const foreign = await staffToken(ctx.app, { sub: ownerId, org: org2.id, role: "OWNER" });
+    expect((await complete(foreign, pending.id)).status).toBe(401);
+    expect((await urlOf(foreign, ready.id)).status).toBe(401);
+  });
+
+  it("a pet soft-deleted after READY: url → 404 for the customer and the OWNER", async () => {
+    const id = await uploadReady(customer, petPhoto(JPG));
+    const visit = await createPetVisit(ctx.prisma, f);
+    await visitStatus(visit.id, "IN_PROGRESS");
+    const step = await uploadReady(owner, petPhoto(JPG, { kind: "STEP", visitId: visit.id }));
+    await ctx.prisma.petVisit.update({ where: { id: visit.id }, data: { reportPublishedAt: new Date() } });
+    expect((await urlOf(customer, step)).status).toBe(200);
+    await ctx.prisma.pet.update({ where: { id: f.petId }, data: { deletedAt: new Date() } });
+    for (const t of [customer, owner]) {
+      expect((await urlOf(t, id)).status).toBe(404);
+      expect((await urlOf(t, step)).status).toBe(404);
+    }
+  });
+
+  it("concurrent creates with the same clientRef → one 201 and one 200, one row", async () => {
+    const clientRef = randomUUID();
+    const both = await Promise.all([create(owner, petPhoto(JPG, { clientRef })), create(owner, petPhoto(JPG, { clientRef }))]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 201]);
+    expect(both[0]!.body.media.id).toBe(both[1]!.body.media.id);
+    expect(await ctx.prisma.media.count()).toBe(1);
   });
 
   it("same clientRef twice → 200 with the same media and a fresh URL; READY replay has no URL; other uploader or other body → 409", async () => {
