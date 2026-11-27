@@ -81,17 +81,18 @@ Result: `appointmentStatus` and, per pet in body order, `visit`
 
 Body (`CheckOutSchema`, strict): `pets` (0-4 entries of
 `{ visitId, pickedUpByName (trimmed, 1-80) }`) and `payments` (0-5 entries of
-`{ amountCents (1..10000000), method }`, `method` one of `CASH`,
-`CARD_EXTERNAL`, `ZELLE`, `VENMO`, `OTHER`). At least one pet or one payment
+`{ amountCents (1..10000000), method, clientRef (uuid) }`, `method` one of
+`CASH`, `CARD_EXTERNAL`, `ZELLE`, `VENMO`, `OTHER`). At least one pet or one payment
 (else 400). Payments are **recorded only**: no card data is accepted or stored
 and nothing is processed.
 
 | Case | Answer |
 |---|---|
-| Empty body, both lists empty, unknown keys, or the same `visitId` twice | 400 `VALIDATION_FAILED` |
+| Empty body, both lists empty, unknown keys, a missing `clientRef`, or the same `visitId` or `clientRef` twice | 400 `VALIDATION_FAILED` |
 | Unknown appointment, another organization's, or a hold | 404 `NOT_FOUND` |
 | Appointment not `IN_SHOP` (`BOOKED`, `COMPLETED`, ...), also for payments only | 409 `CONFLICT` |
 | A listed visit belongs to another appointment, or is not `READY` | 409 `CONFLICT`, nothing written (no pet, no payment) |
+| A payment `clientRef` already used on another appointment of the organization, or on this one with another amount or method | 409 `CONFLICT`, nothing written |
 
 One transaction (lock the appointment, then its visits in id order):
 
@@ -104,9 +105,19 @@ One transaction (lock the appointment, then its visits in id order):
    collide with that booking. Audit `visit.check_out` on the `pet_visit`
    (`before`: `READY`; `after`: appointment id, status, `pickedUpAt`,
    `pickedUpByNameLength` and the released kennel segments; never the name).
-2. **Per payment.** A `payment_record` row (amount, method, recorded by the
-   caller, `recorded_at` = now); audit `payment.record` on the
-   `payment_record` (`after`: appointment id, amount, method, time).
+2. **Per payment.** Replay rule: `clientRef` is the payment's idempotency
+   key (unique per organization, `payment_record.client_ref`). A payment whose
+   `clientRef` this appointment already has, with the same amount and method,
+   is a replay: it is not recorded again, gets no new audit, and is counted
+   once in `totalPaidCents`; the request still answers 200 and any listed pets
+   are processed normally. A retried request that also lists pets already
+   picked up answers 409 (the pets are no longer `READY`); retry with payments
+   only. Retries of the same appointment wait on the appointment lock, so a
+   double click replays; the same `clientRef` committed in parallel for another
+   appointment makes the loser answer 409 `CONFLICT` (unique violation, never
+   500). There is no void yet (Plan 08). Each new payment: a `payment_record` row (amount, method, recorded by the
+   caller, `recorded_at` = now, `client_ref`); audit `payment.record` on the
+   `payment_record` (`after`: appointment id, amount, method, time, `clientRef`).
 3. **Appointment.** `appointmentStatusAfterVisits`: when every visit that is
    not `CANCELLED`/`NO_SHOW` is `PICKED_UP`, the appointment becomes
    `COMPLETED` with `completed_at` = now; otherwise it stays `IN_SHOP`.
@@ -122,7 +133,7 @@ and `totalPaidCents` (sum of the appointment's payments).
 
 `GET /staff/appointments/:id/payments` (OWNER, RECEPTION; EMPLOYEE 403) →
 `200 PaymentView[]` (`id`, `amountCents`, `method`, `recordedBy` staff id,
-`recordedAt`), oldest first. Unknown, another organization's, or a hold → 404.
+`recordedAt`, `clientRef` or null), oldest first. Unknown, another organization's, or a hold → 404.
 
 ## Steps
 

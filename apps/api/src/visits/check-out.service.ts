@@ -3,6 +3,7 @@ import type { AccessClaims, CheckOut, CheckOutResult, PaymentView } from "@groom
 import { appointmentStatusAfterVisits, canTransitionVisit } from "@grooming/tracking";
 import type { Prisma } from "@prisma/client";
 import { AuditService } from "../audit/audit.service.js";
+import { pgSqlState } from "../common/pg-error.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { RealtimeService } from "../realtime/realtime.service.js";
 import { TenancyService } from "../tenancy/tenancy.service.js";
@@ -19,12 +20,22 @@ const INACTIVE = new Set(["CANCELLED", "NO_SHOW"]);
 
 type Db = PrismaService | Prisma.TransactionClient;
 
-const paymentView = (r: { id: string; amountCents: number; method: PaymentView["method"]; recordedByStaffId: string; recordedAt: Date }): PaymentView => ({
+const paymentSelect = { id: true, amountCents: true, method: true, recordedByStaffId: true, recordedAt: true, clientRef: true } as const;
+
+const paymentView = (r: {
+  id: string;
+  amountCents: number;
+  method: PaymentView["method"];
+  recordedByStaffId: string;
+  recordedAt: Date;
+  clientRef: string | null;
+}): PaymentView => ({
   id: r.id,
   amountCents: r.amountCents,
   method: r.method,
   recordedBy: r.recordedByStaffId,
   recordedAt: r.recordedAt.toISOString(),
+  clientRef: r.clientRef,
 });
 
 /**
@@ -43,13 +54,16 @@ export class CheckOutService {
   ) {}
 
   /**
-   * Outside the transaction: duplicate visit ids (400), the appointment in this
+   * Outside the transaction: duplicate visit ids or payment clientRefs (400), the appointment in this
    * organization and not a hold (404). Transaction: lock the appointment, then
    * its visits in id order; the appointment must be IN_SHOP and every listed
-   * visit its own and READY (409 CONFLICT, nothing written). Per pet:
+   * visit its own and READY (409 CONFLICT, nothing written); a payment
+   * `clientRef` already used on another appointment, or here with another
+   * amount or method → 409 CONFLICT (same key, same values = replay, skipped).
+   * Per pet:
    * PICKED_UP, `picked_up_at`, `picked_up_by_name`, its KENNEL segment ends at
    * `max(now, starts_at + 1 ms)` (never later than it already ended),
-   * `kennel_conflict_at` cleared, audit `visit.check_out`. Per payment: a
+   * `kennel_conflict_at` cleared, audit `visit.check_out`. Per new payment: a
    * `payment_record` row and audit `payment.record`. Then
    * `appointmentStatusAfterVisits` (COMPLETED + `completed_at`). After commit
    * one realtime `visit` event per pet.
@@ -58,9 +72,33 @@ export class CheckOutService {
     const orgId = await this.tenancy.getOrgId();
     const visitIds = body.pets.map((x) => x.visitId);
     if (new Set(visitIds).size !== visitIds.length) throw fieldError("pets", "Each visit may be listed once");
+    const refs = body.payments.map((x) => x.clientRef);
+    if (new Set(refs).size !== refs.length) throw fieldError("payments", "Each clientRef may be listed once");
     await this.findAppointment(orgId, appointmentId);
 
-    const result = await this.prisma.$transaction(async (tx) => {
+    let result: CheckOutResult;
+    try {
+      result = await this.transact(p, orgId, appointmentId, body, visitIds, ip);
+    } catch (err) {
+      // A clientRef committed in parallel by another appointment's check-out (same-appointment retries
+      // serialize on the appointment lock and replay): the transaction is gone, answer 409, never 500.
+      if (pgSqlState(err) === "23505") throw conflict("A payment clientRef is already used");
+      throw err;
+    }
+
+    for (const id of visitIds) {
+      try {
+        await this.realtime.publish(await visitEnvelope(this.prisma, id, "visit"));
+      } catch (err) {
+        // The check-out is committed; a lost live update is recovered by the clients' polling.
+        this.logger.error(`check-out realtime event failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return result;
+  }
+
+  private transact(p: AccessClaims, orgId: string, appointmentId: string, body: CheckOut, visitIds: string[], ip: string | null): Promise<CheckOutResult> {
+    return this.prisma.$transaction(async (tx) => {
       const now = new Date();
       // Lock order: the appointment row, then its visits in id order.
       await tx.$queryRaw`SELECT id FROM appointment WHERE id = ${appointmentId}::uuid AND organization_id = ${orgId}::uuid FOR UPDATE`;
@@ -77,6 +115,18 @@ export class CheckOutService {
         if (status === undefined) throw conflict("A visit is not part of this appointment");
         if (!canTransitionVisit(status, "PICKED_UP")) throw conflict("A visit is not ready for pickup");
       }
+      // Replays: a clientRef this appointment already has (same amount and method) is not recorded again.
+      const existing = await tx.paymentRecord.findMany({
+        where: { organizationId: orgId, clientRef: { in: body.payments.map((x) => x.clientRef) } },
+        select: { clientRef: true, appointmentId: true, amountCents: true, method: true },
+      });
+      const replayed = new Map(existing.map((e) => [e.clientRef, e]));
+      for (const pay of body.payments) {
+        const prev = replayed.get(pay.clientRef);
+        if (!prev) continue;
+        if (prev.appointmentId !== appointmentId) throw conflict("A payment clientRef is already used on another appointment");
+        if (prev.amountCents !== pay.amountCents || prev.method !== pay.method) throw conflict("A payment clientRef was recorded with another amount or method");
+      }
 
       for (const pet of body.pets) {
         await this.pickUp(tx, { orgId, appointmentId, actor: p, ip, now }, pet.visitId, pet.pickedUpByName);
@@ -84,8 +134,17 @@ export class CheckOutService {
       }
 
       for (const pay of body.payments) {
+        if (replayed.has(pay.clientRef)) continue;
         const rec = await tx.paymentRecord.create({
-          data: { organizationId: orgId, appointmentId, amountCents: pay.amountCents, method: pay.method, recordedByStaffId: p.sub, recordedAt: now },
+          data: {
+            organizationId: orgId,
+            appointmentId,
+            amountCents: pay.amountCents,
+            method: pay.method,
+            recordedByStaffId: p.sub,
+            recordedAt: now,
+            clientRef: pay.clientRef,
+          },
         });
         await this.audit.record(
           {
@@ -95,7 +154,7 @@ export class CheckOutService {
             action: "payment.record",
             entity: "payment_record",
             entityId: rec.id,
-            after: { appointmentId, amountCents: pay.amountCents, method: pay.method, recordedAt: now.toISOString() },
+            after: { appointmentId, amountCents: pay.amountCents, method: pay.method, recordedAt: now.toISOString(), clientRef: pay.clientRef },
             ip,
           },
           tx,
@@ -108,16 +167,6 @@ export class CheckOutService {
       }
       return this.summary(tx, orgId, appointmentId, next);
     });
-
-    for (const id of visitIds) {
-      try {
-        await this.realtime.publish(await visitEnvelope(this.prisma, id, "visit"));
-      } catch (err) {
-        // The check-out is committed; a lost live update is recovered by the clients' polling.
-        this.logger.error(`check-out realtime event failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-    return result;
   }
 
   /** The appointment's payments, oldest first (OWNER, RECEPTION). Another organization's, unknown, or a hold → 404. */
@@ -139,7 +188,7 @@ export class CheckOutService {
     const rows = await db.paymentRecord.findMany({
       where: { organizationId: orgId, appointmentId },
       orderBy: [{ recordedAt: "asc" }, { id: "asc" }],
-      select: { id: true, amountCents: true, method: true, recordedByStaffId: true, recordedAt: true },
+      select: paymentSelect,
     });
     return rows.map(paymentView);
   }

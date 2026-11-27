@@ -147,7 +147,7 @@ describe("MyVisitsQuerySchema", () => {
 
 describe("CheckOutSchema", () => {
   it("defaults pets and payments to [] and trims pickedUpByName", () => {
-    expect(CheckOutSchema.parse({ payments: [{ amountCents: 4000, method: "CASH" }] }).pets).toEqual([]);
+    expect(CheckOutSchema.parse({ payments: [{ amountCents: 4000, method: "CASH", clientRef: V2 }] }).pets).toEqual([]);
     const r = CheckOutSchema.parse({ pets: [{ visitId: V1, pickedUpByName: "  Ana  " }] });
     expect(r).toEqual({ pets: [{ visitId: V1, pickedUpByName: "Ana" }], payments: [] });
   });
@@ -163,13 +163,15 @@ describe("CheckOutSchema", () => {
     expect(CheckOutSchema.safeParse({ pets: [{ visitId: V1, pickedUpByName: "   " }] }).success).toBe(false);
     expect(CheckOutSchema.safeParse({ pets: [{ visitId: V1, pickedUpByName: "x".repeat(81) }] }).success).toBe(false);
     for (const amountCents of [0, -1, 1.5, 10_000_001]) {
-      expect(CheckOutSchema.safeParse({ payments: [{ amountCents, method: "CASH" }] }).success).toBe(false);
+      expect(CheckOutSchema.safeParse({ payments: [{ amountCents, method: "CASH", clientRef: V2 }] }).success).toBe(false);
     }
-    expect(CheckOutSchema.safeParse({ payments: [{ amountCents: 100, method: "CARD" }] }).success).toBe(false);
-    expect(CheckOutSchema.safeParse({ payments: [{ amountCents: 100, method: "CASH", card: "4242" }] }).success).toBe(false);
-    const pay = { amountCents: 100, method: "ZELLE" };
+    expect(CheckOutSchema.safeParse({ payments: [{ amountCents: 100, method: "CARD", clientRef: V2 }] }).success).toBe(false);
+    expect(CheckOutSchema.safeParse({ payments: [{ amountCents: 100, method: "CASH", clientRef: V2, card: "4242" }] }).success).toBe(false);
+    const pay = { amountCents: 100, method: "ZELLE", clientRef: V2 };
     expect(CheckOutSchema.safeParse({ payments: Array(5).fill(pay) }).success).toBe(true);
     expect(CheckOutSchema.safeParse({ payments: Array(6).fill(pay) }).success).toBe(false);
+    expect(CheckOutSchema.safeParse({ payments: [{ amountCents: 100, method: "CASH" }] }).success).toBe(false);
+    expect(CheckOutSchema.safeParse({ payments: [{ amountCents: 100, method: "CASH", clientRef: "x" }] }).success).toBe(false);
     const pet = { visitId: V1, pickedUpByName: "Ana" };
     expect(CheckOutSchema.safeParse({ pets: Array(5).fill(pet) }).success).toBe(false);
   });
@@ -177,7 +179,7 @@ describe("CheckOutSchema", () => {
 
 describe("CheckOutResultSchema", () => {
   it("parses a result with a payment view", () => {
-    const payment = { id: V2, amountCents: 4000, method: "CARD_EXTERNAL", recordedBy: V1, recordedAt: "2026-11-20T15:00:00.000Z" };
+    const payment = { id: V2, amountCents: 4000, method: "CARD_EXTERNAL", recordedBy: V1, recordedAt: "2026-11-20T15:00:00.000Z", clientRef: V1 };
     expect(PaymentViewSchema.parse(payment)).toEqual(payment);
     const r = { appointmentStatus: "COMPLETED", visits: [], payments: [payment], totalDueCents: 9500, totalPaidCents: 4000 };
     expect(CheckOutResultSchema.parse(r)).toEqual(r);

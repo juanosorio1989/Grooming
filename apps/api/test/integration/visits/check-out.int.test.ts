@@ -48,6 +48,8 @@ describe("check-out and payments", () => {
   });
 
   const http = () => request(ctx.app.getHttpServer());
+  /** One payment entry with a fresh idempotency key. */
+  const pay = (amountCents: number, method: string, clientRef: string = randomUUID()) => ({ amountCents, method, clientRef });
   const checkOut = (id: string, body: Body, token = reception) =>
     http().post(`/v1/staff/appointments/${id}/check-out`).set("Authorization", `Bearer ${token}`).send(body);
   const payments = (id: string, token = reception) => http().get(`/v1/staff/appointments/${id}/payments`).set("Authorization", `Bearer ${token}`);
@@ -151,7 +153,7 @@ describe("check-out and payments", () => {
     await expect(holdKennel(f.kennel1, holdFrom, holdFrom + HOUR)).rejects.toThrow(/no_resource_overlap/);
 
     const t0 = Date.now();
-    const r1 = await checkOut(appointmentId, { pets: [{ visitId: v1, pickedUpByName: " Ana Diaz " }], payments: [{ amountCents: 4000, method: "CASH" }] });
+    const r1 = await checkOut(appointmentId, { pets: [{ visitId: v1, pickedUpByName: " Ana Diaz " }], payments: [pay(4000, "CASH")] });
     const t1 = Date.now();
     expect(r1.status).toBe(200);
     expect(CheckOutResultSchema.strict().parse(r1.body)).toEqual(r1.body);
@@ -191,7 +193,7 @@ describe("check-out and payments", () => {
     expect(payAudit).toMatchObject({ actorId: receptionId, entity: "payment_record", entityId: payRow.id });
     expect(payAudit.after).toMatchObject({ appointmentId, amountCents: 4000, method: "CASH" });
 
-    const r2 = await checkOut(appointmentId, { pets: [{ visitId: v2, pickedUpByName: "Ana" }], payments: [{ amountCents: 15_500, method: "CARD_EXTERNAL" }] });
+    const r2 = await checkOut(appointmentId, { pets: [{ visitId: v2, pickedUpByName: "Ana" }], payments: [pay(15_500, "CARD_EXTERNAL")] });
     expect(r2.status).toBe(200);
     const b2 = r2.body as CheckOutResult;
     expect(b2.appointmentStatus).toBe("COMPLETED");
@@ -210,7 +212,7 @@ describe("check-out and payments", () => {
     expect(await ctx.prisma.auditLog.count({ where: { action: "payment.record" } })).toBe(2);
 
     // COMPLETED: no more payments.
-    expectProblem(await checkOut(appointmentId, { payments: [{ amountCents: 100, method: "CASH" }] }), 409, "CONFLICT");
+    expectProblem(await checkOut(appointmentId, { payments: [pay(100, "CASH")] }), 409, "CONFLICT");
     expect(await ctx.prisma.paymentRecord.count()).toBe(2);
   });
 
@@ -226,7 +228,7 @@ describe("check-out and payments", () => {
         { visitId: v1, pickedUpByName: "Ana" },
         { visitId: v2, pickedUpByName: "Ana" },
       ],
-      payments: [{ amountCents: 4000, method: "CASH" }],
+      payments: [pay(4000, "CASH")],
     });
     expectProblem(res, 409, "CONFLICT");
     expect(await ctx.prisma.paymentRecord.count()).toBe(0);
@@ -245,8 +247,8 @@ describe("check-out and payments", () => {
     const { appointmentId, visitIds } = await checkedIn([{ petId: f.petId }]);
     const res = await checkOut(appointmentId, {
       payments: [
-        { amountCents: 2000, method: "ZELLE" },
-        { amountCents: 1500, method: "VENMO" },
+        pay(2000, "ZELLE"),
+        pay(1500, "VENMO"),
       ],
     });
     expect(res.status).toBe(200);
@@ -259,7 +261,7 @@ describe("check-out and payments", () => {
 
     expectProblem(await checkOut(appointmentId, {}), 400, "VALIDATION_FAILED");
     expectProblem(await checkOut(appointmentId, { pets: [], payments: [] }), 400, "VALIDATION_FAILED");
-    expectProblem(await checkOut(appointmentId, { payments: [{ amountCents: 100, method: "CASH", last4: "4242" }] }), 400, "VALIDATION_FAILED");
+    expectProblem(await checkOut(appointmentId, { payments: [{ ...pay(100, "CASH"), last4: "4242" }] }), 400, "VALIDATION_FAILED");
     const dup = { visitId: visitIds[0], pickedUpByName: "Ana" };
     expectProblem(await checkOut(appointmentId, { pets: [dup, dup] }), 400, "VALIDATION_FAILED");
     expect(await ctx.prisma.paymentRecord.count()).toBe(2);
@@ -267,29 +269,29 @@ describe("check-out and payments", () => {
 
   it("EMPLOYEE → 403 on both routes; BOOKED appointment → 409; unknown appointment and holds → 404", async () => {
     const { appointmentId } = await checkedIn([{ petId: f.petId }]);
-    expectProblem(await checkOut(appointmentId, { payments: [{ amountCents: 100, method: "CASH" }] }, bather), 403, "FORBIDDEN");
+    expectProblem(await checkOut(appointmentId, { payments: [pay(100, "CASH")] }, bather), 403, "FORBIDDEN");
     expectProblem(await payments(appointmentId, bather), 403, "FORBIDDEN");
 
     const [a, b] = [await createStaff(ctx.prisma, f, { email: `a${randomUUID()}@test.dev`, role: "EMPLOYEE" }), await createStaff(ctx.prisma, f, { email: `b${randomUUID()}@test.dev`, role: "EMPLOYEE" })];
     const booked = await seedTodayAppt(ctx.prisma, f, groomId, [{ petId: lunaId }], { startAt: anchor(), staff: [a.id, b.id] });
-    expectProblem(await checkOut(booked.appointmentId, { payments: [{ amountCents: 100, method: "CASH" }] }), 409, "CONFLICT");
+    expectProblem(await checkOut(booked.appointmentId, { payments: [pay(100, "CASH")] }), 409, "CONFLICT");
     expectProblem(await checkOut(booked.appointmentId, { pets: [{ visitId: booked.visitIds[0], pickedUpByName: "Ana" }] }), 409, "CONFLICT");
     expect(await ctx.prisma.paymentRecord.count()).toBe(0);
 
-    expectProblem(await checkOut(randomUUID(), { payments: [{ amountCents: 100, method: "CASH" }] }), 404, "NOT_FOUND");
+    expectProblem(await checkOut(randomUUID(), { payments: [pay(100, "CASH")] }), 404, "NOT_FOUND");
     expectProblem(await payments(randomUUID()), 404, "NOT_FOUND");
     const hold = await ctx.prisma.appointment.create({
       data: { organizationId: f.orgId, locationId: f.locationId, customerId: f.customerId, status: "HELD", source: "RECEPTION", bookingMode: "WAIT", holdExpiresAt: new Date(Date.now() + 10 * MIN) },
     });
-    expectProblem(await checkOut(hold.id, { payments: [{ amountCents: 100, method: "CASH" }] }), 404, "NOT_FOUND");
+    expectProblem(await checkOut(hold.id, { payments: [pay(100, "CASH")] }), 404, "NOT_FOUND");
     expectProblem(await payments(hold.id), 404, "NOT_FOUND");
   });
 
   it("GET payments (OWNER, RECEPTION): the appointment's payments oldest first", async () => {
     const { appointmentId } = await checkedIn([{ petId: f.petId }]);
     expect((await payments(appointmentId)).body).toEqual([]);
-    expect((await checkOut(appointmentId, { payments: [{ amountCents: 2000, method: "CASH" }] })).status).toBe(200);
-    expect((await checkOut(appointmentId, { payments: [{ amountCents: 3000, method: "OTHER" }] })).status).toBe(200);
+    expect((await checkOut(appointmentId, { payments: [pay(2000, "CASH")] })).status).toBe(200);
+    expect((await checkOut(appointmentId, { payments: [pay(3000, "OTHER")] })).status).toBe(200);
     const owner = await ownerToken();
     for (const token of [reception, owner]) {
       const res = await payments(appointmentId, token);
@@ -311,7 +313,7 @@ describe("check-out and payments", () => {
       data: { organizationId: other.orgId, appointmentId: appt.id, petId: other.petId, position: 0, status: "READY", sizeClassAtBooking: "M", coatTypeAtBooking: "CURLY", priceCentsQuoted: 0 },
     });
     await ctx.prisma.paymentRecord.create({ data: { organizationId: other.orgId, appointmentId: appt.id, amountCents: 100, method: "CASH", recordedByStaffId: other.staffA } });
-    const res = await checkOut(appt.id, { pets: [{ visitId: visit.id, pickedUpByName: "Ana" }], payments: [{ amountCents: 100, method: "CASH" }] });
+    const res = await checkOut(appt.id, { pets: [{ visitId: visit.id, pickedUpByName: "Ana" }], payments: [pay(100, "CASH")] });
     expectProblem(res, 404, "NOT_FOUND");
     expectProblem(await payments(appt.id), 404, "NOT_FOUND");
     expect((await visitRow(visit.id)).status).toBe("READY");
@@ -335,6 +337,92 @@ describe("check-out and payments", () => {
     expect(after.endsAt.getTime()).toBe(end);
     expect(after.blockEndsAt.getTime()).toBe(end);
     expect((await visitRow(v1)).kennelConflictAt).toBeNull();
+  });
+
+  describe("payment idempotency (clientRef)", () => {
+    it("the same payments-only call twice → 200 both times, one row, one audit, totals counted once", async () => {
+      const { appointmentId } = await checkedIn([{ petId: f.petId }]);
+      const ref = randomUUID();
+      const body = { payments: [pay(2500, "CASH", ref)] };
+      const r1 = await checkOut(appointmentId, body);
+      const r2 = await checkOut(appointmentId, body);
+      for (const r of [r1, r2]) {
+        expect(r.status).toBe(200);
+        expect(CheckOutResultSchema.strict().parse(r.body)).toEqual(r.body);
+        expect(r.body).toMatchObject({ totalDueCents: 9500, totalPaidCents: 2500 });
+        expect(r.body.payments).toHaveLength(1);
+        expect(r.body.payments[0]).toMatchObject({ amountCents: 2500, method: "CASH", clientRef: ref });
+      }
+      expect(r2.body.payments[0].id).toBe(r1.body.payments[0].id);
+      expect(await ctx.prisma.paymentRecord.count()).toBe(1);
+      expect(await ctx.prisma.auditLog.count({ where: { action: "payment.record" } })).toBe(1);
+
+      // A replay next to a new payment: only the new one is written.
+      const r3 = await checkOut(appointmentId, { payments: [pay(2500, "CASH", ref), pay(1000, "VENMO")] });
+      expect(r3.status).toBe(200);
+      expect(r3.body.totalPaidCents).toBe(3500);
+      expect(await ctx.prisma.paymentRecord.count()).toBe(2);
+      expect(await ctx.prisma.auditLog.count({ where: { action: "payment.record" } })).toBe(2);
+    });
+
+    it("a replayed clientRef next to a READY pet: the pet is picked up, the payment is not written again", async () => {
+      const { appointmentId, visitIds } = await checkedIn([{ petId: f.petId }]);
+      const v1 = visitIds[0]!;
+      const ref = randomUUID();
+      expect((await checkOut(appointmentId, { payments: [pay(4000, "CASH", ref)] })).status).toBe(200);
+      await toReady(v1, f.petId);
+      const res = await checkOut(appointmentId, { pets: [{ visitId: v1, pickedUpByName: "Ana" }], payments: [pay(4000, "CASH", ref)] });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ appointmentStatus: "COMPLETED", totalPaidCents: 4000 });
+      expect((await visitRow(v1)).status).toBe("PICKED_UP");
+      expect(await ctx.prisma.paymentRecord.count()).toBe(1);
+    });
+
+    it("two concurrent identical calls → both 200 (or the loser 409), exactly one row, never 500", async () => {
+      const { appointmentId } = await checkedIn([{ petId: f.petId }]);
+      const body = { payments: [pay(3000, "ZELLE")] };
+      const results = await Promise.all([checkOut(appointmentId, body), checkOut(appointmentId, body)]);
+      for (const r of results) expect([200, 409]).toContain(r.status);
+      expect(results.some((r) => r.status === 200)).toBe(true);
+      expect(await ctx.prisma.paymentRecord.count()).toBe(1);
+      expect(await ctx.prisma.auditLog.count({ where: { action: "payment.record" } })).toBe(1);
+      for (const r of results.filter((x) => x.status === 200)) expect(r.body.totalPaidCents).toBe(3000);
+    });
+
+    it("the same clientRef on another appointment, or with another amount/method → 409 CONFLICT, nothing written", async () => {
+      const first = await checkedIn([{ petId: f.petId }]);
+      const [a, b] = [await createStaff(ctx.prisma, f, { email: `a${randomUUID()}@test.dev`, role: "EMPLOYEE" }), await createStaff(ctx.prisma, f, { email: `b${randomUUID()}@test.dev`, role: "EMPLOYEE" })];
+      const second = await checkedIn([{ petId: lunaId, sizeClass: "S", coat: "SMOOTH" }], { staff: [a.id, b.id] });
+      const ref = randomUUID();
+      expect((await checkOut(first.appointmentId, { payments: [pay(2000, "CASH", ref)] })).status).toBe(200);
+
+      expectProblem(await checkOut(second.appointmentId, { payments: [pay(2000, "CASH", ref), pay(500, "CASH")] }), 409, "CONFLICT");
+      expectProblem(await checkOut(first.appointmentId, { payments: [pay(2100, "CASH", ref)] }), 409, "CONFLICT");
+      expectProblem(await checkOut(first.appointmentId, { payments: [pay(2000, "VENMO", ref)] }), 409, "CONFLICT");
+      expect(await ctx.prisma.paymentRecord.count()).toBe(1);
+      expect(await ctx.prisma.auditLog.count({ where: { action: "payment.record" } })).toBe(1);
+    });
+
+    it("the same clientRef on two appointments at once (Promise.all) → one 200, one 409 CONFLICT, one row, never 500", async () => {
+      const first = await checkedIn([{ petId: f.petId }]);
+      const [a, b] = [await createStaff(ctx.prisma, f, { email: `a${randomUUID()}@test.dev`, role: "EMPLOYEE" }), await createStaff(ctx.prisma, f, { email: `b${randomUUID()}@test.dev`, role: "EMPLOYEE" })];
+      const second = await checkedIn([{ petId: lunaId, sizeClass: "S", coat: "SMOOTH" }], { staff: [a.id, b.id] });
+      const ref = randomUUID();
+      const results = await Promise.all([first, second].map((s) => checkOut(s.appointmentId, { payments: [pay(1000, "CASH", ref)] })));
+      expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(results.find((r) => r.status === 409)!.body.code).toBe("CONFLICT");
+      expect(await ctx.prisma.paymentRecord.count()).toBe(1);
+      expect(await ctx.prisma.auditLog.count({ where: { action: "payment.record" } })).toBe(1);
+    });
+
+    it("a missing or non-uuid clientRef, or the same clientRef twice in one body → 400", async () => {
+      const { appointmentId } = await checkedIn([{ petId: f.petId }]);
+      expectProblem(await checkOut(appointmentId, { payments: [{ amountCents: 100, method: "CASH" }] }), 400, "VALIDATION_FAILED");
+      expectProblem(await checkOut(appointmentId, { payments: [pay(100, "CASH", "not-a-uuid")] }), 400, "VALIDATION_FAILED");
+      const ref = randomUUID();
+      expectProblem(await checkOut(appointmentId, { payments: [pay(100, "CASH", ref), pay(200, "CASH", ref)] }), 400, "VALIDATION_FAILED");
+      expect(await ctx.prisma.paymentRecord.count()).toBe(0);
+    });
   });
 
   it("a subscriber on apptChannel receives a `visit` event with status PICKED_UP", async () => {

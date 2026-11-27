@@ -46,6 +46,11 @@ Every tenant table has `organization_id` with an `ON DELETE RESTRICT` FK.
   `price_adjust_reason` (reason for a manual `price_cents_final` change). The
   migration is additive: to roll back by hand, drop the table `visit_write` and
   the three columns.
+- `payment_record.client_ref` (migration `*_payment_client_ref`): nullable
+  text, the idempotency key of a recorded payment (check-out `clientRef`);
+  unique `(organization_id, client_ref)` (NULLs never collide), so a retried
+  payment is recorded once. The migration is additive: to roll back by hand,
+  drop the index `payment_record_organization_id_client_ref_key` and the column.
 - `appointment` hold expiry (migration `*_held_has_expiry`): raw SQL CHECK
   `appointment_held_has_expiry`: a `HELD` row has `hold_expires_at` (test in
   `schema-integrity.int.test.ts`). The migration first sets `hold_expires_at = now()`

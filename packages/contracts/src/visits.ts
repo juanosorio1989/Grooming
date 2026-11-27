@@ -99,6 +99,7 @@ export type PaymentMethod = z.infer<typeof PaymentMethodSchema>;
 /**
  * `POST /staff/appointments/:id/check-out` (OWNER, RECEPTION): up to 4 READY pets picked up
  * (`pickedUpByName` = who collected the pet) and up to 5 recorded payments; at least one of the two.
+ * A payment whose `clientRef` this appointment already has is a replay: not recorded again.
  */
 export const CheckOutSchema = z
   .object({
@@ -107,7 +108,16 @@ export const CheckOutSchema = z
       .max(4)
       .default([]),
     payments: z
-      .array(z.object({ amountCents: z.number().int().min(1).max(10_000_000), method: PaymentMethodSchema }).strict())
+      .array(
+        z
+          .object({
+            amountCents: z.number().int().min(1).max(10_000_000),
+            method: PaymentMethodSchema,
+            /** Idempotency key: a retried payment with the same key on the same appointment is recorded once. */
+            clientRef: z.string().uuid(),
+          })
+          .strict(),
+      )
       .max(5)
       .default([]),
   })
@@ -122,6 +132,8 @@ export const PaymentViewSchema = z.object({
   method: PaymentMethodSchema,
   recordedBy: IdSchema,
   recordedAt: IsoInstantSchema,
+  /** The idempotency key it was recorded with (null for rows recorded without one). */
+  clientRef: z.string().nullable(),
 });
 export type PaymentView = z.infer<typeof PaymentViewSchema>;
 

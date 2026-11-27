@@ -1155,6 +1155,8 @@ model PaymentRecord {
   method            PaymentMethod
   recordedByStaffId String        @map("recorded_by_staff_id") @db.Uuid
   recordedAt        DateTime      @default(now()) @map("recorded_at") @db.Timestamptz(3)
+  /// Idempotency key of the check-out request; unique per organization (a replay is not recorded again).
+  clientRef         String?       @map("client_ref")
   createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -1164,6 +1166,7 @@ model PaymentRecord {
 
   @@index([organizationId])
   @@index([appointmentId])
+  @@unique([organizationId, clientRef])
   @@index([recordedByStaffId])
   @@map("payment_record")
 }
