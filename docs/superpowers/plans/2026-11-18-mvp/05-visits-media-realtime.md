@@ -241,7 +241,7 @@ conclusions), because this branch writes production data and deletes files.
      *  (BEFORE: BOOKED/RECEIVED/IN_PROGRESS; AFTER, STEP: RECEIVED/IN_PROGRESS/READY), else 400 MEDIA_INVALID. */
     assertMedia(actor: MediaActor, target: { kind: MediaKind; petId: string; visitId: string | null }, op: "upload" | "complete" | "read"): Promise<void>
   }
-  // PUTs go to mediaStagingKey(orgId, mediaId) = org/{orgId}/uploads/{mediaId}; complete locks the row, copies to the final key, checks the copy.
+  // PUTs go to mediaStagingKey(orgId, mediaId) = uploads/{orgId}/{mediaId} (top-level prefix: one lifecycle rule, Plan 09); complete locks the row, copies to the final key, checks the copy.
   // media.service.ts
   @Injectable() export class MediaService {
     createUpload(actor: MediaActor, body: MediaUpload): Promise<MediaUploadResponse>
@@ -292,7 +292,7 @@ conclusions), because this branch writes production data and deletes files.
   @Injectable() export class MediaPurgeWorker {   // HoldSweeper pattern, MEDIA_PURGE_INTERVAL_MS, advisory lock hashtext('media-purge')
     /** Up to 50 unprocessed `media.purge` outbox rows (FOR UPDATE SKIP LOCKED, oldest first): deleteMany(payload.objectKeys) then processed_at = now.
      *  A storage error leaves the row unprocessed (retried next tick). Then PENDING media older than MEDIA_STALE_PENDING_MS: delete objects and rows (max 200).
-     *  Stale cleanup deletes both keys of each row: the final `objectKey` and the staging key `mediaStagingKey(orgId, id)` (`org/{orgId}/uploads/{id}`, Task 3 fix).
+     *  Stale cleanup deletes both keys of each row: the final `objectKey` and the staging key `mediaStagingKey(orgId, id)` (`uploads/{orgId}/{id}`, Task 3 fix); READY rows' staging leftovers are left to the Plan 09 `uploads/` lifecycle rule.
      *  Returns { events, stale }. */
     runOnce(now?: Date): Promise<{ events: number; stale: number }>
   }

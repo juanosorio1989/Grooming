@@ -25,12 +25,13 @@ export function mediaObjectKey(orgId: string, petId: string, mediaId: string): s
 }
 
 /**
- * `org/{orgId}/uploads/{mediaId}`: the only key that ever gets a presigned PUT.
+ * `uploads/{orgId}/{mediaId}`: the only key that ever gets a presigned PUT.
  * `complete` copies it to `mediaObjectKey` and checks the copy, so bytes PUT
- * after the check never reach the final key.
+ * after the check never reach the final key. Top-level `uploads/` prefix so
+ * one bucket lifecycle rule (Plan 09) expires leftovers of every organization.
  */
 export function mediaStagingKey(orgId: string, mediaId: string): string {
-  return `org/${orgId}/uploads/${mediaId}`;
+  return `uploads/${orgId}/${mediaId}`;
 }
 
 /**

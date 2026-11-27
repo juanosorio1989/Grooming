@@ -6,7 +6,8 @@ Files go straight from the client to S3 (SeaweedFS locally, R2 in production) th
 URLs; the API never proxies bytes and never hands out a public URL. One private bucket
 (`S3_BUCKET`, default `pet-media`). Keys hold ids only:
 
-- staging key `org/{orgId}/uploads/{mediaId}`: the only key that ever gets a presigned PUT;
+- staging key `uploads/{orgId}/{mediaId}`: the only key that ever gets a presigned PUT (top-level
+  prefix, so one bucket lifecycle rule can expire leftovers of every organization);
 - final key `org/{orgId}/pets/{petId}/{mediaId}` (`media.object_key`): written only by `complete`
   (server-side copy), the only key that gets a presigned GET.
 
@@ -114,7 +115,8 @@ Production (R2) keeps bucket versioning on, so an overwritten or deleted object 
 upload, a rejected GPS file, deleted media) survives as a noncurrent version until a lifecycle rule
 expires it. That rule (noncurrent versions within 1 day) and the bucket CORS for browser PUT/GET
 are Plan 09 work (see `docs/handoff.md`, carry-over). A staging upload re-PUT after `complete`
-stays under `org/{orgId}/uploads/` until deleted; it is never served.
+is never served and nothing in the API deletes it; the Plan 09 lifecycle rule expires `uploads/`
+objects after 1 day.
 
 ## Test fixtures
 

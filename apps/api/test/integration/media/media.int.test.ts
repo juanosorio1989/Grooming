@@ -278,7 +278,7 @@ describe("media uploads (real S3)", () => {
     const id = res.body.media.id as string;
     const key = mediaObjectKey(f.orgId, f.petId, id);
     const staging = mediaStagingKey(f.orgId, id);
-    expect(staging).toBe(`org/${f.orgId}/uploads/${id}`);
+    expect(staging).toBe(`uploads/${f.orgId}/${id}`);
     expect(new URL(res.body.uploadUrl).pathname.endsWith(`/${staging}`)).toBe(true);
     expect((await put(res, JPG)).status).toBe(200);
     expect(await storage.head(key)).toBeNull();

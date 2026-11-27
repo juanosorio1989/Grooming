@@ -85,8 +85,9 @@ Last update: 2026-11-25 · Plan 05 in progress on `feat/mvp-05-visits-media-real
   20 per IP per 10 min); and from 04a (accept or polish): feature-off routes answer 400/401 before 404; empty `Authorization`
   counts as anonymous on `/availability`; `"unknown"` client IPs share one rate-limit bucket.
 - Plan 09: R2 lifecycle rule expiring noncurrent versions within 1 day (versioning keeps deleted media, rejected
-  GPS files and overwritten or deleted staging uploads `org/{orgId}/uploads/`); CORS for browser PUT/GET on the bucket
-  (local SeaweedFS too, for Plans 07/08; PUTs go to the staging prefix).
+  GPS files and overwritten or deleted staging uploads); CORS for browser PUT/GET on the bucket (local SeaweedFS too,
+  for Plans 07/08; PUTs go to the `uploads/` prefix).
+- Plan 09: lifecycle rule expiring `uploads/` objects after 1 day (staging leftovers from re-PUT after complete).
 - Plan 09: revisit `/availability` limits with the timing logs (debug per request, warn above 1 s).
 - Availability hardening (any plan that touches it):
   - add the kennel-backtrack drop-off input to `validate-plan.test.ts` "accepts every slot";
