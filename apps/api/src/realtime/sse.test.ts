@@ -45,6 +45,23 @@ describe("toSse", () => {
     sub.unsubscribe();
   });
 
+  it("strips unknown event keys and drops events that fail the schema", () => {
+    const src = new Subject<VisitEnvelope>();
+    const out: Array<{ type: string; data: Record<string, unknown> }> = [];
+    const sub = toSse(src).subscribe((m) => out.push(m as { type: string; data: Record<string, unknown> }));
+    const withExtra = env("visit", "s1");
+    (withExtra.event as unknown as Record<string, unknown>).secretNote = "x";
+    src.next(withExtra);
+    const bad = env("visit", "s1");
+    (bad.event as unknown as Record<string, unknown>).visitId = "not-a-uuid";
+    src.next(bad);
+    src.next(env("segment", "s1"));
+    expect(out).toHaveLength(2);
+    expect(out[0]?.data).not.toHaveProperty("secretNote");
+    expect(out[1]?.type).toBe("segment");
+    sub.unsubscribe();
+  });
+
   it("emits a ping heartbeat every heartbeat interval", () => {
     expect(SSE_HEARTBEAT_MS).toBe(25_000);
     const src = new Subject<VisitEnvelope>();

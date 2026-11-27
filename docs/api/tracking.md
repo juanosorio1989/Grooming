@@ -17,6 +17,11 @@ endpoints (board and tracking) are added in later tasks; the plumbing lives in
   (`type`, `appointmentId`, `visitId`, `step`, `stepStatus`, `status`, `eta`,
   `at`). Routing fields (`orgId`, `locationId`, `date`, `staffIds`) are never
   sent to clients.
+- **Subscribe failure:** if Redis cannot SUBSCRIBE, the stream errors (the SSE
+  connection closes) instead of staying open with only pings; the client
+  reconnects or falls back to polling, and a later request subscribes afresh.
+- **Schema strip:** each event is re-parsed with `VisitEventSchema`, so unknown
+  keys are stripped and an event failing the parse is logged and dropped.
 - **Heartbeat:** every 25 s the server sends `event: ping` with `data: {}` so
   proxies keep the connection open.
 - **Polling fallback:** clients that cannot hold an SSE connection (or lose it)
