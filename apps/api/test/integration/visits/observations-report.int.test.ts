@@ -347,6 +347,28 @@ describe("observations, report edits, staff visit detail, my-visits", () => {
       expect(after.body.media).toHaveLength(2); // the STEP photo and the AFTER photo of toReady
     });
 
+    it("EMPLOYEE whose only segment on the pet is yesterday: the visit opens, but medicalNotes, vetPhone and behaviorNotes are null; reception sees them", async () => {
+      const enc = ctx.app.get(Encryptor, { strict: false });
+      await ctx.prisma.pet.update({
+        where: { id: f.petId },
+        data: { medicalNotesEnc: enc.encrypt("Heart murmur"), vetPhoneE164: "+12125550100", behaviorNotes: "Nips at dryers", allergies: ["oatmeal"] },
+      });
+      const { visitIds } = await seedTodayAppt(ctx.prisma, f, groomId, [{ petId: f.petId }], { startAt: Date.now(), dayOffset: -1 });
+      const visitId = visitIds[0]!;
+
+      const asGroomer = await detail(visitId, groomer);
+      expect(asGroomer.status).toBe(200);
+      expect(StaffVisitDetailSchema.strict().parse(asGroomer.body)).toEqual(asGroomer.body);
+      expect(asGroomer.body.pet).toMatchObject({ id: f.petId, allergies: ["oatmeal"], medicalNotes: null, vetPhone: null, behaviorNotes: null });
+
+      const asReception = await detail(visitId, reception);
+      expect(asReception.body.pet).toMatchObject({ medicalNotes: "Heart murmur", vetPhone: "+12125550100", behaviorNotes: "Nips at dryers" });
+
+      // A segment of the groomer's on the pet today: the full view.
+      await checkedIn();
+      expect((await detail(visitId, groomer)).body.pet).toMatchObject({ medicalNotes: "Heart murmur", vetPhone: "+12125550100", behaviorNotes: "Nips at dryers" });
+    });
+
     it("EMPLOYEE without a segment → 404; another organization's visit → 404", async () => {
       const { visitIds } = await checkedIn();
       const stranger = await createStaff(ctx.prisma, f, { email: "s@test.dev", role: "EMPLOYEE" });

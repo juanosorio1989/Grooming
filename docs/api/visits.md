@@ -8,6 +8,12 @@ lock the appointment row, then its visits in id order (`FOR UPDATE`; step writes
 lock only the one visit row) → writes → outbox → commit → realtime publish
 (never inside the transaction).
 
+Residual deadlock: check-in then locks `pet_vaccine` and `pet` rows, while
+`DELETE /me` (customer → pets → appointments) and vaccine updates (pet →
+vaccine) lock some of the same rows in another order. When they race,
+Postgres aborts one transaction (`40P01`) and it answers 409 `CONFLICT`
+(`isTxConflict`); nothing is half-written and the client retries.
+
 ## Check-in
 
 `POST /staff/appointments/:id/check-in` (OWNER, RECEPTION; EMPLOYEE 403) →
@@ -301,8 +307,12 @@ unpublished, and strictly before `pet_visit.report_published_at` + 24 h
 `GET /staff/visits/:id` (all staff roles; EMPLOYEE scope) →
 `200 StaffVisitDetail`: the staff visit view plus
 
-- `pet`: the full `PetView`, medical notes decrypted (an EMPLOYEE only reaches
-  a visit they work on);
+- `pet`: the full `PetView`, medical notes decrypted. An EMPLOYEE reaches any
+  visit with a segment of theirs (no day limit), but gets the full view only
+  when they may see the pet today (`PetAccessService.employeeCanSee`: a segment
+  of theirs on the pet starts today, pet not deleted); otherwise
+  `medicalNotes`, `vetPhone` and `behaviorNotes` are null (the notes are never
+  decrypted);
 - `observations`: oldest first;
 - `media`: the visit's `READY` photos (`BEFORE`, `AFTER`, `STEP`), oldest first;
 - `report`: `ReportView` or null when no row exists yet;
@@ -373,7 +383,9 @@ sent (`toSse` re-parses with `VisitEventSchema`). A `ping` event every 25 s.
 EMPLOYEE receives only events whose visit has a segment of theirs
 (`staffIds` includes them); a segment moved away from someone still reaches
 their stream once (the move adds the previous employee to `staffIds`).
-Clients refetch `GET /staff/board` on an event.
+Clients refetch `GET /staff/board` on an event. The stream ends after 30 min
+(`SSE_MAX_STREAM_MS`); the client reconnects and its token and role are checked
+again.
 
 ## Segment move
 

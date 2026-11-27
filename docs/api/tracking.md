@@ -19,7 +19,8 @@ Index: [Signed links](#signed-links), [Trackable appointments](#trackable-appoin
   The appointment start is `appointmentStartsAt` (drop-off time, else the first work segment).
 - `verify` compares the base64url signature strings in constant time
   (`timingSafeEqual`; strings, not decoded bytes, so no alternative encoding of
-  the same bytes is accepted). Bad format, bad signature or `exp <= now` → null.
+  the same bytes is accepted). Bad format, bad signature or `exp <= now` → null;
+  otherwise `{ appointmentId, exp }` (`exp` = the link expiry, whole seconds).
 - Rotating `TRACKING_LINK_SECRET` invalidates every link. The secret and token
   signatures are never logged.
 
@@ -44,12 +45,17 @@ invalid, altered or expired token is `401 LINK_INVALID`.
   nobody performed it. `report` is null until published; then summary,
   recommendations, `nextVisitWeeks`, `publishedAt`, observations (`kind`,
   `severity`, `note`, `mediaId`) and READY `BEFORE`/`AFTER`/`STEP` media ids.
+  A soft-deleted pet is left out of `pets`.
   No owner name, phone or email and no staff email appear in the view.
 - `GET /track/:token/stream` → SSE of the appointment channel (see Live
-  updates). Same token and trackable checks before the stream opens.
+  updates). Same token and trackable checks before the stream opens. The
+  stream ends at the link's expiry or after 30 min, whichever is first; a
+  reconnect is checked again (an expired link gets `401`). There is no
+  per-IP cap on open streams yet (Plan 09).
 - `GET /track/:token/media/:mediaId` → `MediaUrl` (presigned GET, 600 s). The
-  media must be `BEFORE`/`AFTER`/`STEP`, `READY`, on a visit of this
-  appointment whose report is published; else `404`. A link for one
+  media must be `BEFORE`/`AFTER`/`STEP`, `READY`, of a live (not
+  soft-deleted) pet, on a visit of this appointment whose report is
+  published; else `404`. A link for one
   appointment never reads another appointment's media.
 
 ## Owner routes (`@CustomerAuth`)
@@ -85,5 +91,10 @@ board stream (see [Visits](visits.md)) and the tracking streams above.
   keys are stripped and an event failing the parse is logged and dropped.
 - **Heartbeat:** every 25 s the server sends `event: ping` with `data: {}` so
   proxies keep the connection open.
+- **Lifetime:** every stream (public tracking, owner tracking, staff board)
+  ends after `SSE_MAX_STREAM_MS` (30 min, `realtime/sse.ts`); the public
+  tracking stream ends at its link's expiry if that is sooner. Clients
+  reconnect, and the reconnect re-checks the credential and access (an
+  expired link, a deleted customer, a deactivated staff member).
 - **Polling fallback:** clients that cannot hold an SSE connection (or lose it)
   poll the regular read endpoint every 30 s (`pollAfterSec`).

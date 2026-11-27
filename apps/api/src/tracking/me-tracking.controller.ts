@@ -23,11 +23,11 @@ export class MeTrackingController {
     return this.tracking.view(orgId, id, p.sub);
   }
 
-  /** SSE (`Authorization` header) of the appointment's channel; a `ping` every 25 s. */
+  /** SSE (`Authorization` header) of the appointment's channel; a `ping` every 25 s; ends after 30 min (`SSE_MAX_STREAM_MS`), the client reconnects. */
   @CustomerAuth()
   @Sse(":id/tracking/stream")
   async stream(@Param("id", IdPipe) id: string, @Principal() p: AccessClaims): Promise<Observable<MessageEvent>> {
     const orgId = await this.tracking.forCustomer(p.sub);
-    return this.tracking.stream(orgId, id, p.sub);
+    return this.tracking.stream(orgId, id, { customerId: p.sub });
   }
 }

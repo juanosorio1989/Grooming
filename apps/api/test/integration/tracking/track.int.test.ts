@@ -21,6 +21,8 @@ type Body = Record<string, unknown>;
 /** An open SSE response read with raw `http` (supertest buffers the whole body). */
 interface OpenStream {
   status: number;
+  /** True once the server ended the response. */
+  ended(): boolean;
   body(): string;
   close(): void;
 }
@@ -139,10 +141,12 @@ describe("tracking links, /track and owner tracking", () => {
     return new Promise((resolve, reject) => {
       const req = http.get({ host: "127.0.0.1", port, path, headers: token ? auth(token) : {} }, (res) => {
         let buf = "";
+        let ended = false;
         res.setEncoding("utf8");
         res.on("data", (d: string) => (buf += d));
+        res.on("end", () => (ended = true));
         res.on("error", () => undefined);
-        const s: OpenStream = { status: res.statusCode ?? 0, body: () => buf, close: () => req.destroy() };
+        const s: OpenStream = { status: res.statusCode ?? 0, ended: () => ended, body: () => buf, close: () => req.destroy() };
         streams.push(s);
         resolve(s);
       });
@@ -236,6 +240,21 @@ describe("tracking links, /track and owner tracking", () => {
     expect((await trackMedia(token, before)).status).toBe(200);
   });
 
+  it("a soft-deleted pet is left out of the tracking view and its photos are 404 through the link", async () => {
+    const { appointmentId, visitId } = await checkedIn(f.petId);
+    const after = await toReady(visitId, f.petId);
+    const token = await links.linkFor(appointmentId);
+    expect(TrackViewSchema.parse((await track(token)).body).pets).toHaveLength(1);
+    expect((await trackMedia(token, after)).status).toBe(200);
+
+    await ctx.prisma.pet.update({ where: { id: f.petId }, data: { deletedAt: new Date() } });
+    const view = await track(token);
+    expect(view.status).toBe(200);
+    expect(TrackViewSchema.parse(view.body).pets).toEqual([]);
+    expect(JSON.stringify(view.body)).not.toContain(visitId);
+    expect((await trackMedia(token, after)).status).toBe(404);
+  });
+
   /** From BATH IN_PROGRESS: AFTER photo, START GROOM (Gus), READY (Gus). */
   async function toReadyFromBath(visitId: string): Promise<string> {
     const after = await photo(visitId, f.petId, { kind: "AFTER" });
@@ -316,7 +335,7 @@ describe("tracking links, /track and owner tracking", () => {
     const token = await links.linkFor(appointmentId);
     const expected = links.expiryFor(new Date(anchor), TZ);
     expect(token.split(".")[2]).toBe(String(Math.floor(expected.getTime() / 1000)));
-    expect(links.verify(token)).toEqual({ appointmentId });
+    expect(links.verify(token)).toEqual({ appointmentId, exp: new Date(Math.floor(expected.getTime() / 1000) * 1000) });
   });
 
   it("stream: A's link receives A's step event (no routing fields) and never B's", async () => {
@@ -337,6 +356,18 @@ describe("tracking links, /track and owner tracking", () => {
     expect(s.body()).not.toContain(f.orgId);
     for (const key of ["orgId", "staffIds", "locationId", "date", "event"]) expect(events[0]!.data).not.toHaveProperty(key);
     expect(events[0]).toMatchObject({ type: "visit", data: { visitId: a.visitId, step: "BATH", stepStatus: "IN_PROGRESS" } });
+  });
+
+  it("stream: a link that expires in about a second ends the stream at its expiry (the client must reconnect with a valid link)", async () => {
+    const a = await checkedIn(f.petId);
+    // Two seconds from now, rounded down to the second by the token format: 1-2 s left.
+    const token = links.sign(a.appointmentId, new Date(Date.now() + 2_000));
+    const s = await openStream(`/v1/track/${token}/stream`);
+    expect(s.status).toBe(200);
+    expect(s.ended()).toBe(false);
+    await until(() => s.ended(), "the stream to end at the link expiry");
+    // Reconnecting with the now expired link is refused.
+    expect((await request(server()).get(`/v1/track/${token}/stream`)).status).toBe(401);
   });
 
   it("owner tracking: own appointment view and stream; another customer's appointment is 404", async () => {

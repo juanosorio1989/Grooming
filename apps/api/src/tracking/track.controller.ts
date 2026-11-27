@@ -29,12 +29,15 @@ export class TrackController {
     return this.tracking.view(orgId, appointmentId);
   }
 
-  /** SSE of the appointment's channel: wire `VisitEvent`s only (routing fields stripped), a `ping` every 25 s. */
+  /**
+   * SSE of the appointment's channel: wire `VisitEvent`s only (routing fields stripped), a `ping` every 25 s.
+   * Ends at the link's expiry or after 30 min (`SSE_MAX_STREAM_MS`), whichever is first.
+   */
   @Public()
   @Sse(":token/stream")
   async stream(@Param("token") token: string, @Req() req: Request): Promise<Observable<MessageEvent>> {
-    const { orgId, appointmentId } = await this.tracking.fromToken(token, req);
-    return this.tracking.stream(orgId, appointmentId);
+    const { orgId, appointmentId, exp } = await this.tracking.fromToken(token, req);
+    return this.tracking.stream(orgId, appointmentId, { linkExp: exp });
   }
 
   /** Presigned GET (600 s) of a READY BEFORE/AFTER/STEP photo of a visit of this appointment whose report is published; else 404. */

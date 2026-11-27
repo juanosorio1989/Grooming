@@ -47,14 +47,18 @@ Never includes staff-only private notes or the Google `sub`.
 ## Account deletion (`DELETE /me`)
 
 Irreversible, one transaction (`apps/api/src/customers/account.service.ts`). Lock order: customer
-`FOR UPDATE`, then pets, then appointments (the order every booking write follows).
+`FOR UPDATE`, then pets, then appointments and their visits (booking writes also lock the customer
+first). Visit writes (check-in locks appointment → visits → vaccines → pet) and vaccine updates
+(pet → vaccine) take some of these rows in another order, so a race with them can deadlock:
+Postgres aborts one side and it answers `409 CONFLICT`; the client retries.
 
 1. Not-yet-started appointments (`appointmentStartsAt` after now): `HELD` ones are released
    (`HOLD_RELEASED`, by `CUSTOMER`, no outbox row); `BOOKED` ones are cancelled like any cancel
    (reason `ACCOUNT_DELETED`, `occupies = false`, visits `CANCELLED`), with no `appointment.cancelled`
    outbox row (nobody is left to notify). `IN_SHOP`, started and finished appointments are untouched.
    On every appointment of the customer `notes` is cleared and `pending_pet` keeps only `ref` and
-   `species` (`name`, `breed`, `breedCode`, `weightG` removed; the column stays non-null for the CHECK).
+   `species` (`name`, `breed`, `breedCode`, `weightG` removed; the column stays non-null for the CHECK),
+   and each visit's `picked_up_by_name` is nulled (`picked_up_at` stays).
 2. Pets: the `PET_PHOTO` and `VACCINE_CARD` media rows are deleted (after nulling `photoMediaId` and
    deleting the vaccines), with one outbox `media.purge { objectKeys }` when there were any; the
    [media purge worker](media.md#purge-worker) deletes the files. `BEFORE`, `AFTER` and `STEP` media stay. Before the vaccines go,

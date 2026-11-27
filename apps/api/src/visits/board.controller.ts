@@ -58,6 +58,7 @@ export class BoardController {
    * All staff roles; SSE of the default location's board channel for the local `date`
    * (`Authorization` header). EMPLOYEE only receives events of visits with a segment of theirs.
    * Events carry the wire `VisitEvent` only (routing fields stripped); a `ping` every 25 s.
+   * Ends after 30 min (`SSE_MAX_STREAM_MS` in `toSse`); the client reconnects and is checked again.
    */
   @StaffAuth()
   @Sse("board/stream")

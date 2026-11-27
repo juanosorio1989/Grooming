@@ -2,7 +2,7 @@ import { Subject } from "rxjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VisitEvent } from "@grooming/contracts";
 import type { VisitEnvelope } from "./channels.js";
-import { SSE_HEARTBEAT_MS, toSse } from "./sse.js";
+import { SSE_HEARTBEAT_MS, SSE_MAX_STREAM_MS, toSse } from "./sse.js";
 
 const ID_A = "11111111-1111-4111-8111-111111111111";
 const ID_V = "22222222-2222-4222-8222-222222222222";
@@ -71,6 +71,41 @@ describe("toSse", () => {
     expect(out).toHaveLength(0);
     vi.advanceTimersByTime(1);
     expect(out).toEqual([{ type: "ping", data: {} }]);
+    sub.unsubscribe();
+  });
+
+  it("completes after SSE_MAX_STREAM_MS (30 min) by default, so clients reconnect and are checked again", () => {
+    expect(SSE_MAX_STREAM_MS).toBe(30 * 60_000);
+    const src = new Subject<VisitEnvelope>();
+    let done = false;
+    const sub = toSse(src).subscribe({ complete: () => (done = true) });
+    vi.advanceTimersByTime(SSE_MAX_STREAM_MS - 1);
+    expect(done).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(done).toBe(true);
+    sub.unsubscribe();
+  });
+
+  it("a shorter lifetime ends the stream earlier; events before it still pass", () => {
+    const src = new Subject<VisitEnvelope>();
+    const out: unknown[] = [];
+    let done = false;
+    const sub = toSse(src, undefined, { lifetimeMs: 1_000 }).subscribe({ next: (m) => out.push(m), complete: () => (done = true) });
+    src.next(env("visit", "s1"));
+    vi.advanceTimersByTime(999);
+    expect(done).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(done).toBe(true);
+    src.next(env("visit", "s1"));
+    expect(out).toHaveLength(1);
+    sub.unsubscribe();
+  });
+
+  it("a lifetime of 0 or less completes at once", () => {
+    let done = false;
+    const sub = toSse(new Subject<VisitEnvelope>(), undefined, { lifetimeMs: -5 }).subscribe({ complete: () => (done = true) });
+    vi.advanceTimersByTime(0);
+    expect(done).toBe(true);
     sub.unsubscribe();
   });
 });

@@ -18,7 +18,7 @@ describe("TrackingLinkService", () => {
     const token = svc.sign(ID, EXP);
     expect(token).toMatch(/^v1\.[0-9a-f-]{36}\.\d+\.[A-Za-z0-9_-]{43}$/);
     expect(token.split(".")[2]).toBe(String(Math.floor(EXP.getTime() / 1000)));
-    expect(svc.verify(token, NOW)).toEqual({ appointmentId: ID });
+    expect(svc.verify(token, NOW)).toEqual({ appointmentId: ID, exp: new Date(Math.floor(EXP.getTime() / 1000) * 1000) });
   });
 
   it("rejects a signature with any one character changed", () => {
@@ -50,7 +50,7 @@ describe("TrackingLinkService", () => {
     const svc = make();
     const token = svc.sign(ID, EXP);
     const expSec = Math.floor(EXP.getTime() / 1000);
-    expect(svc.verify(token, new Date(expSec * 1000 - 1))).toEqual({ appointmentId: ID });
+    expect(svc.verify(token, new Date(expSec * 1000 - 1))).toEqual({ appointmentId: ID, exp: new Date(expSec * 1000) });
     expect(svc.verify(token, new Date(expSec * 1000))).toBeNull();
     expect(svc.verify(token, new Date(expSec * 1000 + 60_000))).toBeNull();
   });

@@ -9,7 +9,7 @@ import { PrismaService } from "../prisma/prisma.service.js";
 import { RateLimitService } from "../rate-limit/rate-limit.service.js";
 import { apptChannel } from "../realtime/channels.js";
 import { RealtimeService } from "../realtime/realtime.service.js";
-import { toSse } from "../realtime/sse.js";
+import { SSE_MAX_STREAM_MS, toSse } from "../realtime/sse.js";
 import { TenancyService } from "../tenancy/tenancy.service.js";
 import { TrackingLinkService } from "./tracking-link.service.js";
 import { assertTrackable, REPORT_MEDIA_KINDS, trackView } from "./track-view.js";
@@ -36,12 +36,12 @@ export class TrackingService {
    * Public routes: rate limit by IP (429 `RATE_LIMITED`), then the token (401
    * `LINK_INVALID`). The appointment id comes only from a verified token.
    */
-  async fromToken(token: string, req: Request): Promise<{ orgId: string; appointmentId: string }> {
+  async fromToken(token: string, req: Request): Promise<{ orgId: string; appointmentId: string; exp: Date }> {
     const ip = requestMeta(req).ip ?? "unknown";
     await this.rateLimit.enforce(`track:ip:${this.rateLimit.hashKeyPart(ip)}`, TRACK_RATE_LIMIT.limit, TRACK_RATE_LIMIT.windowSec);
     const claims = this.links.verify(token);
     if (!claims) throw linkInvalid();
-    return { orgId: await this.tenancy.getOrgId(), appointmentId: claims.appointmentId };
+    return { orgId: await this.tenancy.getOrgId(), appointmentId: claims.appointmentId, exp: claims.exp };
   }
 
   /** Owner routes: an active customer (else 401); the appointment must be theirs (else 404). */
@@ -55,13 +55,17 @@ export class TrackingService {
     return trackView(this.prisma, orgId, appointmentId, customerId);
   }
 
-  /** SSE of the appointment channel (checked trackable first); only events of this appointment pass. */
-  async stream(orgId: string, appointmentId: string, customerId?: string): Promise<Observable<MessageEvent>> {
-    await assertTrackable(this.prisma, orgId, appointmentId, customerId);
-    return toSse(this.realtime.stream(apptChannel(orgId, appointmentId)), (e) => e.orgId === orgId && e.event.appointmentId === appointmentId);
+  /**
+   * SSE of the appointment channel (checked trackable first); only events of this appointment pass.
+   * Ends after `SSE_MAX_STREAM_MS`, or at `linkExp` (public link expiry) if sooner; the client reconnects.
+   */
+  async stream(orgId: string, appointmentId: string, opts: { customerId?: string; linkExp?: Date } = {}): Promise<Observable<MessageEvent>> {
+    await assertTrackable(this.prisma, orgId, appointmentId, opts.customerId);
+    const lifetimeMs = opts.linkExp ? Math.min(opts.linkExp.getTime() - Date.now(), SSE_MAX_STREAM_MS) : SSE_MAX_STREAM_MS;
+    return toSse(this.realtime.stream(apptChannel(orgId, appointmentId)), (e) => e.orgId === orgId && e.event.appointmentId === appointmentId, { lifetimeMs });
   }
 
-  /** READY BEFORE/AFTER/STEP media on a visit of this (trackable) appointment whose report is published, else 404. */
+  /** READY BEFORE/AFTER/STEP media of a live pet on a visit of this (trackable) appointment whose report is published, else 404. */
   async mediaUrl(orgId: string, appointmentId: string, mediaId: string): Promise<MediaUrl> {
     await assertTrackable(this.prisma, orgId, appointmentId);
     const row = await this.prisma.media.findFirst({
@@ -71,6 +75,8 @@ export class TrackingService {
         status: "READY",
         kind: { in: [...REPORT_MEDIA_KINDS] },
         visit: { appointmentId, organizationId: orgId, reportPublishedAt: { not: null } },
+        // The pet must be live: a soft-deleted pet's photos are no longer served.
+        pet: { deletedAt: null },
       },
       select: { objectKey: true },
     });

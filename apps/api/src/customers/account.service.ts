@@ -123,15 +123,21 @@ export class AccountService {
   }
 
   /**
-   * `DELETE /me`, one transaction. Lock order: customer `FOR UPDATE` → pets → appointments
-   * (the order every write on this branch follows). Deleted customer → 401.
+   * `DELETE /me`, one transaction. Lock order: customer `FOR UPDATE` → pets (id order) →
+   * appointments and their visits (locked by the updates below). Customer writes (holds,
+   * bookings, identities) take the customer lock first, so they serialize with this. Visit
+   * writes (check-in: appointment → visits → pet_vaccine → pet) and vaccine updates
+   * (pet → pet_vaccine) take some of these rows in another order, so a race with them can
+   * deadlock: Postgres aborts one transaction (`40P01`), which answers 409 `CONFLICT`
+   * (`isTxConflict`) and the client retries. Deleted customer → 401.
    *
    * 1. Not-yet-started appointments of the customer: HELD → released (`HOLD_RELEASED`, by
    *    CUSTOMER; no outbox row), BOOKED → `cancelInTx` with reason `ACCOUNT_DELETED`.
    *    IN_SHOP, started and finished appointments are untouched.
    *    The cancellations write no `appointment.cancelled` outbox row (nobody is left to notify).
    *    Every appointment of the customer: `notes` cleared; `pending_pet` keeps only `ref` and
-   *    `species` (the CHECK needs it non-null while `pet_id` is null).
+   *    `species` (the CHECK needs it non-null while `pet_id` is null); `pet_visit.picked_up_by_name`
+   *    nulled (`picked_up_at` stays).
    * 2. Pets: PET_PHOTO / VACCINE_CARD media → one `media.purge` outbox row with their keys,
    *    photo links nulled, pet PII keys stripped from their `pet` / `pet_vaccine` audit rows,
    *    vaccines deleted, those media rows deleted. Every pet anonymized; live pets get
@@ -166,6 +172,11 @@ export class AccountService {
         UPDATE pet_visit SET pending_pet = pending_pet - ${[...PENDING_PET_PII_KEYS]}::text[]
         WHERE organization_id = ${orgId}::uuid AND jsonb_typeof(pending_pet) = 'object'
           AND appointment_id IN (SELECT id FROM appointment WHERE organization_id = ${orgId}::uuid AND customer_id = ${customerId}::uuid)`;
+      // The pickup person's name is the owner's PII too; the pickup time stays for the shop.
+      await tx.petVisit.updateMany({
+        where: { organizationId: orgId, pickedUpByName: { not: null }, appointment: { organizationId: orgId, customerId } },
+        data: { pickedUpByName: null },
+      });
 
       if (petIds.length > 0) await this.anonymizePets(tx, orgId, petIds, now);
 

@@ -37,8 +37,8 @@ export class TrackingLinkService {
     return `${payload}.${this.mac(payload)}`;
   }
 
-  /** Constant-time compare; bad format, bad signature or exp ≤ now → null. */
-  verify(token: string, now: Date = new Date()): { appointmentId: string } | null {
+  /** Constant-time compare; bad format, bad signature or exp ≤ now → null. `exp` = the link's expiry (whole seconds). */
+  verify(token: string, now: Date = new Date()): { appointmentId: string; exp: Date } | null {
     const m = TOKEN_RE.exec(token);
     if (!m) return null;
     const [, appointmentId, expSec, sig] = m as unknown as [string, string, string, string];
@@ -48,8 +48,9 @@ export class TrackingLinkService {
     const given = Buffer.from(sig, "utf8");
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
     if (!IdSchema.safeParse(appointmentId).success) return null;
-    if (Number(expSec) * 1000 <= now.getTime()) return null;
-    return { appointmentId };
+    const exp = Number(expSec) * 1000;
+    if (exp <= now.getTime()) return null;
+    return { appointmentId, exp: new Date(exp) };
   }
 
   /** End of the appointment's local day (location timezone) + 7 days. */

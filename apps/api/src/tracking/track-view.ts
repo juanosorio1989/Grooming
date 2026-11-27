@@ -94,8 +94,8 @@ export async function assertTrackable(db: PrismaService, orgId: string, appointm
 }
 
 /**
- * The tracking page view: pets by position, steps by sort, reports only when
- * published. No owner name, phone or email and no staff email. 404 unless the
+ * The tracking page view: pets by position (soft-deleted pets left out), steps
+ * by sort, reports only when published. No owner name, phone or email and no staff email. 404 unless the
  * appointment is trackable (`customerId`: only that customer's).
  */
 export async function trackView(db: PrismaService, orgId: string, appointmentId: string, customerId?: string): Promise<TrackView> {
@@ -107,7 +107,8 @@ export async function trackView(db: PrismaService, orgId: string, appointmentId:
       bookingMode: true,
       dropOffAt: true,
       segments: { select: { stage: true, startsAt: true, occupies: true } },
-      petVisits: { orderBy: { position: "asc" }, select: OWNER_VISIT_SELECT },
+      // A soft-deleted pet is no longer shown to owners (nor a hold's visit without a saved pet).
+      petVisits: { where: { pet: { deletedAt: null } }, orderBy: { position: "asc" }, select: OWNER_VISIT_SELECT },
     },
   });
   if (!appt) throw notFound();

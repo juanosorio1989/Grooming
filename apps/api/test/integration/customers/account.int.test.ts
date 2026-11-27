@@ -440,6 +440,38 @@ describe("/v1/me/export and DELETE /v1/me", () => {
     expect(left.filter((e) => mine.some((a) => a.id === (e.payload as { appointmentId?: string }).appointmentId))).toEqual([]);
   });
 
+  it("pet_visit.picked_up_by_name is nulled on the customer's appointments; another customer's pickup name stays", async () => {
+    const token = await ownerToken();
+    const past = await pastVisit();
+    await ctx.prisma.petVisit.update({ where: { id: past.visitId }, data: { pickedUpAt: new Date(Date.now() - 10 * DAY), pickedUpByName: "Ana Smith" } });
+    const other = await otherCustomer();
+    const theirPet = await ctx.prisma.pet.create({ data: { organizationId: f.orgId, customerId: other.id, name: "Bo's dog", species: "DOG", breed: "Pug", sizeClass: "M", coatType: "SMOOTH" } });
+    const theirAppt = await ctx.prisma.appointment.create({
+      data: { organizationId: f.orgId, locationId: f.locationId, customerId: other.id, status: "COMPLETED", source: "ONLINE", bookingMode: "DROP_OFF", dropOffAt: new Date(Date.now() - DAY) },
+    });
+    const theirVisit = await ctx.prisma.petVisit.create({
+      data: {
+        organizationId: f.orgId,
+        appointmentId: theirAppt.id,
+        petId: theirPet.id,
+        position: 0,
+        status: "PICKED_UP",
+        pickedUpAt: new Date(Date.now() - DAY),
+        pickedUpByName: "Bo",
+        sizeClassAtBooking: "M",
+        coatTypeAtBooking: "SMOOTH",
+        priceCentsQuoted: 4000,
+      },
+    });
+
+    expect((await deleteMe(token)).status).toBe(204);
+
+    const mine = await ctx.prisma.petVisit.findUniqueOrThrow({ where: { id: past.visitId } });
+    expect(mine.pickedUpByName).toBeNull();
+    expect(mine.pickedUpAt).not.toBeNull();
+    expect((await ctx.prisma.petVisit.findUniqueOrThrow({ where: { id: theirVisit.id } })).pickedUpByName).toBe("Bo");
+  });
+
   it("pet and pet_vaccine audit rows (pet.create, pet.update, pet.merge, pet_vaccine.*) of the customer's pets lose the pet PII keys", async () => {
     const token = await ownerToken();
     const created = await auth(request(server()).post("/v1/me/pets").send({ name: "Rex", species: "DOG", breed: "Poodle", vetName: "Dr. Who", vetPhone: "+13055550123" }), token);
