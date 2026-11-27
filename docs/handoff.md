@@ -75,7 +75,7 @@ Last update: 2026-11-27 · Plan 05 implemented on `feat/mvp-05-visits-media-real
   - `visit_step.client_ref` only deduplicates the latest write; decide whether offline needs a per-write log;
   - reception corrections are bounded to >= check-in time; audit trail of skip reasons exists (`visit_step.skip`).
 - From Plan 05 to Plans 06-09:
-  - Plan 06: send the `visit.*` outbox rows (`visit.received`, ready, picked up, report published) as SMS; use
+  - Plan 06: send the `visit.received`, `visit.ready` (report published at Ready) and `visit.eta_changed` outbox rows (payload `{ visitId }`) as SMS; there is no pickup row; use
     `TrackingLinkService.linkFor` for the tracking link in messages; skip deleted customers;
   - Plans 07/08: SSE must be fetch-based (EventSource cannot send the bearer header for staff; the public tracking
     stream is token-in-path); polling fallback exists;
