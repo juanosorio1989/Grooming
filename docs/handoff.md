@@ -1,6 +1,6 @@
 # Handoff
 
-Last update: 2026-11-27 · Plan 05 in progress on `feat/mvp-05-visits-media-realtime` (Tasks 1-5 done; next Task 6)
+Last update: 2026-11-27 · Plan 05 implemented on `feat/mvp-05-visits-media-realtime` (Tasks 1-13 done); final branch reviews pending
 
 ## Done
 
@@ -20,22 +20,20 @@ Last update: 2026-11-27 · Plan 05 in progress on `feat/mvp-05-visits-media-real
   `/availability`, staff booking/move/cancel/no-show/walk-in, `GET /me/export`, `DELETE /me`. Every task reviewed by
   reviewer-opus; two independent final reviews; one fix wave (lock order, deadlock → 409 CONFLICT).
   Every 04b carry-over from 04a is done except the ones moved below.
-- Plan 05 Task 4 (media lifecycle) done the 04b carry-overs `media.purge` outbox worker (`MediaPurgeWorker`) and
-  export media download links (`GET /me/export` media carry presigned `url`s).
+- Plan 05 implemented (`docs/superpowers/plans/2026-11-18-mvp/05-visits-media-realtime.md`, API docs
+  `docs/api/media.md`, `visits.md`, `tracking.md`): media lifecycle (presigned uploads, purge worker, export links),
+  tracking steps and realtime (Redis pub/sub, SSE), check-in, steps, observations, report card, check-out with
+  recorded payments (idempotent `client_ref`), day board with per-segment move, signed tracking links and public
+  tracking page, owner pet history, ETA recompute worker, kennel overstay worker; the seed adds three past visits
+  with steps, observations, published reports and payments. Every task reviewed by reviewer-opus. Status:
+  implemented; final reviews pending (not merged).
 
 ## Next
 
-- Plan 05 (`docs/superpowers/plans/2026-11-18-mvp/05-visits-media-realtime.md`). Owner approved the plan and its
-  "Decisions" section on 2026-11-25. Order after it: 06 → 07 → 08 → 09.
-  - Task 1 done: d539f1d, review fixes f7df138 + d89a061, re-review APPROVED.
-  - Task 2 done: 0e44b43, review fixes 0165ee7, re-review APPROVED.
-  - Task 3 done: 1982fa0, fixes 7cc0f31 + c2b26ea + 1ac1c62 (staging key `uploads/{orgId}/{mediaId}`, row lock,
-    shared EMPLOYEE visit scope `employeeVisitWhere` in `apps/api/src/visits/employee-visit-scope.ts`, customer
-    visit photos only after publish, HEIC fail closed, pool-safe `complete`), re-review APPROVED.
-  - Task 4 done: 731cca8 + rulings f767903 (export and delete lock follow the publish / report-edit rules), APPROVED.
-  - Task 5 done: 48bb8ff, fixes 29a05b3 (failed SUBSCRIBE errors the stream, events stripped by `VisitEventSchema`), APPROVED.
-  - Next: Task 6 (check-in, implementer-opus). The SDD ledger with every ruling and deferred minor (for the final
-    review) is `.superpowers/sdd/05-visits-media-realtime/progress.md` (git-ignored); read it before dispatching.
+- Plan 05 close-out: two independent reviewer-opus final branch reviews (fresh context each), one fix wave with a
+  scoped re-review, push, PR, merge to `main`. The SDD ledger with every ruling and deferred minor is
+  `.superpowers/sdd/05-visits-media-realtime/progress.md` (git-ignored); give it to the reviewers.
+- Then Plan 06 → 07 → 08 → 09.
 - Integration tests: `pnpm --filter @grooming/api test:int -- <name>` ignores the filter (full run ~7 min).
   Targeted: `cd apps/api && pnpm exec dotenv -e ../../.env -- vitest run --config vitest.int.config.mts <name>`.
   Never run two integration runs at once (shared test DB).
@@ -73,15 +71,21 @@ Last update: 2026-11-27 · Plan 05 in progress on `feat/mvp-05-visits-media-real
 - Known limits from 04b: kennels never pass local midnight (a late drop-off whose pickup grace passes midnight gets
   no slot, even with override); a residual deadlock while releasing an expired hold is answered 409 `CONFLICT`
   (client retries), never 500; `/me/pets*` answers 404 (not 401) for a deleted customer's still-valid access token.
-- Plan 05:
-  - load steps ordered by `sort` (`validateSteps` requires index == sort);
-  - audit the skip reason;
-  - bound reception corrections to ≥ check-in time;
-  - test the untested step paths (SKIP on DONE/SKIPPED, START on an unknown stage, READY with nothing open);
-  - document one `PlannedStage` per stage;
+- Plan 05 follow-ups (open points from the Plan 05 work):
   - `visit_step.client_ref` only deduplicates the latest write; decide whether offline needs a per-write log;
-  - from 04b: per-segment drag on the board (04b moves whole appointments); check-in re-planning when the size class changes;
-  - from 04b: EMPLOYEE pet scope ignores a cancelled `pet_visit` inside a non-cancelled appointment; revisit with per-pet cancel;
+  - reception corrections are bounded to >= check-in time; audit trail of skip reasons exists (`visit_step.skip`).
+- From Plan 05 to Plans 06-09:
+  - Plan 06: send the `visit.*` outbox rows (`visit.received`, ready, picked up, report published) as SMS; use
+    `TrackingLinkService.linkFor` for the tracking link in messages; skip deleted customers;
+  - Plans 07/08: SSE must be fetch-based (EventSource cannot send the bearer header for staff; the public tracking
+    stream is token-in-path); polling fallback exists;
+  - Plan 08: payment void or refund (payments are record-only today);
+  - kennel sharing between pets of one appointment;
+  - automatic re-planning when the size class changes at check-in (today a requote only);
+  - per-pet cancel, and with it the EMPLOYEE pet-scope revisit (a cancelled `pet_visit` inside a non-cancelled
+    appointment is ignored);
+  - pet history pagination (later; the owner history returns the list in one page);
+  - hardening: cap concurrent public SSE connections (per IP and per token).
 - Plan 06 (from 04b and 04a):
   - consume `appointment.booked` / `appointment.changed` / `appointment.cancelled` outbox rows (payload `{ appointmentId }`);
     the worker must skip deleted customers;

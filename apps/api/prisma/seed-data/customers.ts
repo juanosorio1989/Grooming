@@ -69,7 +69,9 @@ export interface VisitSeed {
   startHourUtc: number;
   services: VisitStepSeed[];
   kennel: string | null;
-  observation?: { kind: "MATTING" | "SKIN_IRRITATION"; severity: "LOW" | "MEDIUM" | "HIGH"; note: string; staffEmail: string };
+  /** How the owner paid at pickup (one payment record for the full total). */
+  paymentMethod: "CASH" | "CARD_EXTERNAL" | "ZELLE" | "VENMO";
+  observation?: { kind: "MATTING" | "SKIN_IRRITATION" | "EAR_ISSUE" | "NAIL_ISSUE"; severity: "LOW" | "MEDIUM" | "HIGH"; note: string; staffEmail: string };
   report: { summaryNote: string; recommendations: string; nextVisitWeeks: number };
 }
 
@@ -82,6 +84,8 @@ export const VISITS: VisitSeed[] = [
       { service: "Nail trim", staffEmail: "lia.groomer@demo.dev", resource: null },
     ],
     kennel: null,
+    paymentMethod: "CARD_EXTERNAL",
+    observation: { kind: "NAIL_ISSUE", severity: "LOW", note: "Nails were long; trimmed back to a healthy length.", staffEmail: "lia.groomer@demo.dev" },
     report: { summaryNote: "Max was a happy boy. Undercoat brushed out well.", recommendations: "Brush twice a week to keep shedding down.", nextVisitWeeks: 6 },
   },
   {
@@ -91,6 +95,7 @@ export const VISITS: VisitSeed[] = [
       { service: "Ear cleaning", staffEmail: "sam.groomer@demo.dev", resource: null },
     ],
     kennel: "Kennel 1",
+    paymentMethod: "ZELLE",
     observation: { kind: "MATTING", severity: "MEDIUM", note: "Mats behind the ears and in the armpits; trimmed short.", staffEmail: "sam.groomer@demo.dev" },
     report: { summaryNote: "Coco was a little nervous but did great.", recommendations: "Daily brushing behind the ears to avoid mats.", nextVisitWeeks: 5 },
   },
@@ -101,6 +106,8 @@ export const VISITS: VisitSeed[] = [
       { service: "Nail trim", staffEmail: "lia.groomer@demo.dev", resource: null },
     ],
     kennel: "Kennel 2",
+    paymentMethod: "CASH",
+    observation: { kind: "SKIN_IRRITATION", severity: "LOW", note: "Slight redness on the belly; skin looked calm after the bath.", staffEmail: "diego.bather@demo.dev" },
     report: { summaryNote: "Mochi tolerated the bath calmly. Coat is soft and clean.", recommendations: "A bath every 8 weeks is plenty.", nextVisitWeeks: 8 },
   },
 ];

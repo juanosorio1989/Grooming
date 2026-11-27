@@ -2,6 +2,8 @@
 
 Paths under `/v1`. Contracts: `packages/contracts/src/media.ts`. Code: `apps/api/src/media/`.
 
+Index: [Flow](#flow), [Who may call](#who-may-call), [`complete` checks](#complete-checks), [Attaching](#attaching-to-a-pet-or-a-vaccine), [Deleting visit photos](#deleting-visit-photos-delete-staffmediaid), [Purge worker](#purge-worker), [Idempotency](#idempotency-clientref), [Rate limits](#rate-limits).
+
 Files go straight from the client to S3 (SeaweedFS locally, R2 in production) through presigned
 URLs; the API never proxies bytes and never hands out a public URL. One private bucket
 (`S3_BUCKET`, default `pet-media`). Keys hold ids only:

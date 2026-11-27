@@ -4,6 +4,8 @@ Owner-facing tracking: signed links, the public tracking page API and stream,
 owner tracking, and the live-update plumbing. Code: `apps/api/src/tracking/`
 and `apps/api/src/realtime/`. Pet history is in [Pets](pets.md).
 
+Index: [Signed links](#signed-links), [Trackable appointments](#trackable-appointments), [Public routes](#public-routes-public-token-in-the-path), [Owner routes](#owner-routes-customerauth), [Live updates](#live-updates).
+
 ## Signed links
 
 `TrackingLinkService` (exported by `TrackingModule`; Plan 06 calls `linkFor`).

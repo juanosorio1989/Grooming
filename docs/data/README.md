@@ -80,6 +80,6 @@ services also have DOUBLE and CURLY rows, +15 % and +15 min), 6 staff (owner,
 receptionist, 2 bathers, 2 groomers, one with both skills) with working hours
 and `employee_service` per skill, 4 owners with 5 dogs and 1 cat (one dog with
 allergies and `NEEDS_MUZZLE`, one expired vaccine) and 3 completed past visits
-with steps, one observation and published reports. Data lives in
+with full DONE steps, an observation each, published reports and one payment record each (no media rows). Data lives in
 `apps/api/prisma/seed-data/`; the entry point is `runSeed` in `prisma/seed.ts`.
 Medical notes are not seeded (no encryption key).

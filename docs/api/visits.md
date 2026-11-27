@@ -1,6 +1,8 @@
 # Visits
 
 Staff visit routes live in `apps/api/src/visits/`. All paths are under `/v1`.
+Index: [Check-in](#check-in), [Check-out and payments](#check-out-and-payments), [Steps](#steps), [Step corrections](#step-corrections), [Observations](#observations), [Report edits](#report-edits), [Visit detail](#staff-visit-detail), [My visits](#my-visits), [Day board](#day-board), [Board stream](#board-stream), [Segment move](#segment-move), [Workers](#workers).
+
 Every write follows the visit write order: validate outside the transaction →
 lock the appointment row, then its visits in id order (`FOR UPDATE`; step writes
 lock only the one visit row) → writes → outbox → commit → realtime publish
