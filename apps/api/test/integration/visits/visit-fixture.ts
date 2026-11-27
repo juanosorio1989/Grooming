@@ -23,6 +23,8 @@ export interface SeedApptOpts {
   mode?: BookingMode;
   dayOffset?: number;
   status?: "BOOKED" | "CANCELLED";
+  /** Start of the first work segment (ms); defaults to now. `dayOffset` is added to it. */
+  startAt?: number;
   /** [bather, groomer]; defaults to [f.staffA, f.staffB]. */
   staff?: [string, string];
 }
@@ -62,7 +64,7 @@ export async function seedGroomService(prisma: PrismaClient, f: Fixture): Promis
 export async function seedTodayAppt(prisma: PrismaClient, f: Fixture, groomId: string, pets: SeedPet[], opts: SeedApptOpts = {}): Promise<Seeded> {
   const mode = opts.mode ?? "WAIT";
   const [bather, groomer] = opts.staff ?? [f.staffA, f.staffB];
-  const start = Date.now() + (opts.dayOffset ?? 0) * 24 * HOUR;
+  const start = (opts.startAt ?? Date.now()) + (opts.dayOffset ?? 0) * 24 * HOUR;
   const appt = await prisma.appointment.create({
     data: {
       organizationId: f.orgId,

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MyVisitSchema, ObservationViewSchema, type MyVisit, ReportViewSchema, StaffVisitDetailSchema } from "@grooming/contracts";
-import { todayIn, utcToWall } from "@grooming/datetime";
+import { addDays, localDayBoundsUtc, todayIn, utcToWall } from "@grooming/datetime";
 import { Encryptor } from "../../../src/auth/crypto/encryption.js";
 import { createIntegrationApp, resetState } from "../app.js";
 import { createStaff, seedFixture, type Fixture } from "../helpers.js";
@@ -67,8 +67,12 @@ describe("observations, report edits, staff visit detail, my-visits", () => {
     http().post(`/v1/staff/visits/${visitId}/steps`).set(auth(token)).send(body);
 
   /** Today's appointment for `pets` (BATH by B, GROOM by G), checked in by reception. */
-  async function checkedIn(pets: { petId: string }[] = [{ petId: f.petId }], checkIn: Body[] = []): Promise<{ appointmentId: string; visitIds: string[]; start: number }> {
-    const s = await seedTodayAppt(ctx.prisma, f, groomId, pets);
+  async function checkedIn(
+    pets: { petId: string }[] = [{ petId: f.petId }],
+    checkIn: Body[] = [],
+    startAt?: number,
+  ): Promise<{ appointmentId: string; visitIds: string[]; start: number }> {
+    const s = await seedTodayAppt(ctx.prisma, f, groomId, pets, startAt === undefined ? {} : { startAt });
     const res = await http()
       .post(`/v1/staff/appointments/${s.appointmentId}/check-in`)
       .set(auth(reception))
@@ -363,11 +367,21 @@ describe("observations, report edits, staff visit detail, my-visits", () => {
         await ctx.prisma.pet.create({ data: { organizationId: f.orgId, customerId: f.customerId, name: "Rex", species: "DOG", breed: "Boxer", sizeClass: "M", coatType: "SMOOTH" } })
       ).id;
       await ctx.prisma.pet.update({ where: { id: f.petId }, data: { allergies: ["oatmeal"], temperament: ["NERVOUS"] } });
-      const { visitIds, start } = await checkedIn([{ petId: f.petId }, { petId: pet2 }], [{ kennelResourceId: f.kennel1 }]);
+      // Anchor the day at 01:00 local today, so every segment (last one ends at 06:30) stays within today
+      // whatever the wall-clock time of the run (the default "now" start crosses midnight after 20:30).
+      const today = todayIn(TZ, Date.now());
+      const bounds = localDayBoundsUtc(today, TZ);
+      const anchor = bounds.start + 60 * MIN;
+      const { visitIds, start } = await checkedIn([{ petId: f.petId }, { petId: pet2 }], [{ kennelResourceId: f.kennel1 }], anchor);
       const [v1, v2] = visitIds as [string, string];
-      await seedTodayAppt(ctx.prisma, f, groomId, [{ petId: pet3 }], { status: "CANCELLED" });
-      const tomorrow = await seedTodayAppt(ctx.prisma, f, groomId, [{ petId: pet3 }], { dayOffset: 1 });
-      const today = localDate(start + 60 * MIN);
+      await seedTodayAppt(ctx.prisma, f, groomId, [{ petId: pet3 }], { status: "CANCELLED", startAt: anchor });
+      const tomorrow = await seedTodayAppt(ctx.prisma, f, groomId, [{ petId: pet3 }], { dayOffset: 1, startAt: anchor });
+      const segs = await ctx.prisma.appointmentSegment.findMany({ where: { petVisitId: { in: visitIds }, stage: { not: "KENNEL" } } });
+      expect(segs).toHaveLength(4);
+      for (const seg of segs) {
+        expect(seg.startsAt.getTime()).toBeGreaterThanOrEqual(bounds.start);
+        expect(seg.endsAt.getTime()).toBeLessThan(bounds.end);
+      }
 
       const res = await myVisits(groomer, today);
       expect(res.status).toBe(200);
@@ -405,7 +419,8 @@ describe("observations, report edits, staff visit detail, my-visits", () => {
       expect((await myVisits(groomer, today)).body[1]).toMatchObject({ nextAction: "READY", nextStage: "READY" });
 
       // Another day: only that day's visit (not checked in → no next action).
-      const other = await myVisits(groomer, localDate(tomorrow.start + 60 * MIN));
+      expect(localDate(tomorrow.start + 60 * MIN)).toBe(addDays(today, 1));
+      const other = await myVisits(groomer, addDays(today, 1));
       expect(other.status).toBe(200);
       expect(other.body.map((m: { visit: { id: string } }) => m.visit.id)).toEqual([tomorrow.visitIds[0]]);
       expect(other.body[0]).toMatchObject({ nextAction: null, nextStage: null });
