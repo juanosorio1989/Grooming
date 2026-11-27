@@ -37,8 +37,10 @@ rate limit `me:export:<customerId>` 5 per hour (`429 RATE_LIMITED`).
 granted, source, changedAt }], pets: (PetView & { deletedAt })[] (every pet of the customer, removed ones too,
 with vaccines and decrypted medical notes; `deletedAt` is null for a live pet and the ISO instant of removal
 otherwise, because visits and media can still point to a removed pet),
-appointments: AppointmentView[] (bookings only, never holds), media: [{ id, kind, petId, createdAt }] }`.
-Media covers every pet of the customer (also removed ones) and has no download links yet (Plan 05).
+appointments: AppointmentView[] (bookings only, never holds), media: [{ id, kind, petId, visitId, createdAt,
+url, urlExpiresAt }] }`.
+Media covers every pet of the customer (also removed ones), `READY` rows only (`PENDING` uploads are
+left out); `url` is a presigned GET valid 600 s (`urlExpiresAt`), visit photos included.
 Never includes staff-only private notes or the Google `sub`.
 
 ## Account deletion (`DELETE /me`)
@@ -54,7 +56,7 @@ Irreversible, one transaction (`apps/api/src/customers/account.service.ts`). Loc
    `species` (`name`, `breed`, `breedCode`, `weightG` removed; the column stays non-null for the CHECK).
 2. Pets: the `PET_PHOTO` and `VACCINE_CARD` media rows are deleted (after nulling `photoMediaId` and
    deleting the vaccines), with one outbox `media.purge { objectKeys }` when there were any; the
-   Plan 05 worker deletes the files. `BEFORE`, `AFTER` and `STEP` media stay. Before the vaccines go,
+   [media purge worker](media.md#purge-worker) deletes the files. `BEFORE`, `AFTER` and `STEP` media stay. Before the vaccines go,
    the keys `name`, `breed`, `breedCode`, `birthDate`, `behaviorNotes`, `vetName`, `vetPhone`,
    `allergies`, `temperament`, `medicalNotes` are stripped from the audit rows with `entity = pet`
    for these pets (`pet.create|update|delete|merge`) and `entity = pet_vaccine` for their vaccines

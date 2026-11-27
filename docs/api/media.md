@@ -67,7 +67,7 @@ uses only its own connection, so concurrent completes cannot exhaust the pool. I
 
 1. The staging object exists, else `400 MEDIA_INVALID` detail `upload not found`; the row stays
    `PENDING` so the client may PUT again (the purge worker drops `PENDING` rows and both keys after
-   24 h, Task 4).
+   24 h, see [Purge worker](#purge-worker)).
 2. Staging size ≤ 10 MiB and equal to the declared `bytes`, else detail `size` (nothing is copied).
 3. Server-side copy staging → final key. Checks 4–6 read the final object only.
 4. Final size ≤ 10 MiB and equal to the declared `bytes` (the staging object may have been
@@ -85,6 +85,45 @@ verified size, then drops the staging object (best effort; a leftover is never s
 object is read for checks 5–6 (at most 10 MiB) because WebP and HEIC may store metadata after the
 image data.
 
+## Attaching to a pet or a vaccine
+
+`PATCH /me/pets/:id` and `PATCH /staff/pets/:id` take `photoMediaId`: a `READY` `PET_PHOTO` of that
+pet. Vaccine create and patch (owner and staff routes) take `cardMediaId`: a `READY` `VACCINE_CARD`
+of that pet. Anything else (another pet's media, `PENDING`, the wrong kind, another organization)
+is `400 MEDIA_INVALID`. `null` clears the link. Replacing or clearing never deletes the old media
+(history). The pet row is locked before the media `FOR SHARE`, the same order as `DELETE /me`.
+
+## Deleting visit photos (`DELETE /staff/media/:id`)
+
+`204`. OWNER and RECEPTION any visit photo of the organization; EMPLOYEE only media they uploaded
+(else `403 FORBIDDEN`). Unknown or another organization → `404`. Only `BEFORE`, `AFTER`, `STEP`;
+`PET_PHOTO`/`VACCINE_CARD` → `400 VALIDATION_FAILED` (they leave with `DELETE /me` or stay as
+history).
+
+Allowed while the visit is not `PICKED_UP`, or within 24 h of `report_published_at`; otherwise
+`409 REPORT_LOCKED`. One transaction: visit row `FOR UPDATE`, then the media row `FOR UPDATE`;
+observations pointing at it get `media_id = null`; the row is deleted; one outbox
+`media.purge { objectKeys }` row (the final key, plus the staging key while `PENDING`); audit
+`media.delete` (entity `media`, `before = { id, kind, status, petId, visitId }`). The file itself is
+deleted by the worker after commit, so a rolled-back delete never loses a file.
+
+## Purge worker
+
+`MediaPurgeWorker` (`apps/api/src/media/media-purge.worker.ts`) runs every
+`MEDIA_PURGE_INTERVAL_MS` (default 60 s, `0` = off) in the `HoldSweeper` pattern. Each of its two
+transactions takes `pg_try_advisory_xact_lock(hashtext('media-purge'))`, so one process works per
+tick. `runOnce(now?)` returns `{ events, stale }`:
+
+1. Up to 50 unprocessed `media.purge` outbox rows, oldest first (`FOR UPDATE SKIP LOCKED`):
+   `deleteMany(payload.objectKeys)`, then `processed_at = now`. Only keys under the row's own
+   organization (`org/{orgId}/…`, `uploads/{orgId}/…`, no `..`) are deleted; others are skipped and
+   logged. A storage error leaves that row unprocessed, retried next tick. Writers: `DELETE /me`
+   (profile media) and `DELETE /staff/media/:id`.
+2. Up to 200 `PENDING` media older than 24 h (`MEDIA_STALE_PENDING_MS`, `FOR UPDATE SKIP LOCKED`, so
+   an upload being completed is skipped): deletes the final and staging keys, then the rows. A
+   storage error rolls the rows back. Staging leftovers of `READY` rows are left to the Plan 09
+   `uploads/` lifecycle rule.
+
 ## Idempotency (`clientRef`)
 
 `clientRef` (UUID, unique per organization) lets the offline queue retry. The same uploader with
@@ -100,8 +139,9 @@ New rows only (replays do not count): `media:staff:{staffId}` 60 per hour, `medi
 
 ## For other modules
 
-`MediaService.assertAttachable(tx, orgId, mediaId, { petId, visitId?, kinds })`: inside the
-caller's transaction, a `READY` media of the organization with that pet (and visit when given)
+`MediaService.assertAttachable(tx, orgId, mediaId, { petId, visitId?, kinds })` (the same check as
+the plain function `assertMediaAttachable` in `media-attach.ts`, which `PetsService` calls to avoid a
+module cycle): inside the caller's transaction, a `READY` media of the organization with that pet (and visit when given)
 and a kind in `kinds`, locked `FOR SHARE`; else `400 MEDIA_INVALID`. Used when a photo is put on
 a pet, a vaccine, a step or an observation, so a photo of one pet never lands on another pet's
 report card.

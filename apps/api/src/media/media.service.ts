@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
-import { Prisma, type Media } from "@prisma/client";
+import type { Media, Prisma } from "@prisma/client";
 import {
   MEDIA_MAX_BYTES,
   type MediaContentType,
@@ -9,12 +9,16 @@ import {
   type MediaUploadResponse,
   type MediaUrl,
   type MediaView,
+  type StaffRole,
 } from "@grooming/contracts";
+import { AuditService } from "../audit/audit.service.js";
 import { pgSqlState } from "../common/pg-error.js";
+import { MEDIA_PURGE_EVENT } from "./media-purge.worker.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { RateLimitService } from "../rate-limit/rate-limit.service.js";
 import { TenancyService } from "../tenancy/tenancy.service.js";
 import { MediaAccess, type MediaActor } from "./media-access.js";
+import { assertMediaAttachable } from "./media-attach.js";
 import { hasGpsTags, sniffImageType } from "./media-check.js";
 import { StorageService, mediaObjectKey, mediaStagingKey } from "./storage.service.js";
 
@@ -24,6 +28,9 @@ const CUSTOMER_KINDS: readonly MediaKind[] = ["PET_PHOTO", "VACCINE_CARD"];
 /** Uploads per staff user per hour, per customer per day (spec security-quality). */
 const STAFF_LIMIT = { limit: 60, windowSec: 3600 };
 const CUSTOMER_LIMIT = { limit: 20, windowSec: 86_400 };
+/** Visit media stay deletable for 24 h after the report is published (same window as report edits). */
+export const MEDIA_DELETE_WINDOW_MS = 24 * 3600_000;
+const VISIT_KINDS: readonly MediaKind[] = ["BEFORE", "AFTER", "STEP"];
 /** `complete` holds the row lock while it copies and reads the object (≤ 10 MiB). */
 const COMPLETE_TX_TIMEOUT_MS = 60_000;
 
@@ -52,6 +59,7 @@ export class MediaService {
     private readonly storage: StorageService,
     private readonly access: MediaAccess,
     private readonly rateLimit: RateLimitService,
+    private readonly audit: AuditService,
   ) {}
 
   async createUpload(actor: MediaActor, body: MediaUpload): Promise<CreateUploadResult> {
@@ -206,25 +214,76 @@ export class MediaService {
   }
 
   /**
+   * `DELETE /staff/media/:id`. Unknown or other org → 404; not a visit kind
+   * (`BEFORE`, `AFTER`, `STEP`) → 400 VALIDATION_FAILED; EMPLOYEE on media
+   * they did not upload → 403. Then one transaction: visit row `FOR UPDATE`
+   * (visit writes lock the visit first), media row `FOR UPDATE` (gone → 404).
+   * The visit must not be `PICKED_UP`, or its report was published less than
+   * 24 h ago; else 409 REPORT_LOCKED. Unlinks observations, deletes the row,
+   * writes one `media.purge` outbox row (final key; the staging key too while
+   * PENDING) and audits `media.delete`. The worker deletes the objects later,
+   * so a rolled-back delete never loses a file.
+   */
+  async deleteVisitMedia(actor: { sub: string; role: StaffRole }, mediaId: string, ip: string | null): Promise<void> {
+    const organizationId = await this.tenancy.getOrgId();
+    const row = await this.prisma.media.findFirst({ where: { id: mediaId, organizationId } });
+    if (!row) throw notFound();
+    if (!VISIT_KINDS.includes(row.kind) || row.visitId === null) {
+      throw new BadRequestException({ code: "VALIDATION_FAILED", message: "Only visit photos (BEFORE, AFTER, STEP) can be deleted here" });
+    }
+    if (actor.role === "EMPLOYEE" && !(row.uploadedByType === "STAFF" && row.uploadedById === actor.sub)) {
+      throw new ForbiddenException({ code: "FORBIDDEN", message: "Employees delete only their own uploads" });
+    }
+    const visitId = row.visitId;
+
+    await this.prisma.$transaction(async (tx) => {
+      const visits = await tx.$queryRaw<{ status: string; report_published_at: Date | null }[]>`
+        SELECT status::text AS status, report_published_at FROM pet_visit
+        WHERE id = ${visitId}::uuid AND organization_id = ${organizationId}::uuid FOR UPDATE`;
+      const locked = await tx.$queryRaw<{ object_key: string; status: string }[]>`
+        SELECT object_key, status::text AS status FROM media
+        WHERE id = ${mediaId}::uuid AND organization_id = ${organizationId}::uuid FOR UPDATE`;
+      const visit = visits[0];
+      const media = locked[0];
+      if (!visit || !media) throw notFound(); // deleted concurrently
+      const published = visit.report_published_at;
+      const open = visit.status !== "PICKED_UP" || (published !== null && Date.now() - published.getTime() < MEDIA_DELETE_WINDOW_MS);
+      if (!open) throw new ConflictException({ code: "REPORT_LOCKED", message: "The report is locked; its photos can no longer be deleted" });
+
+      await tx.visitObservation.updateMany({ where: { organizationId, mediaId }, data: { mediaId: null } });
+      await tx.media.delete({ where: { id: mediaId } });
+      const objectKeys = media.status === "PENDING" ? [media.object_key, mediaStagingKey(organizationId, mediaId)] : [media.object_key];
+      await tx.outboxEvent.create({ data: { organizationId, type: MEDIA_PURGE_EVENT, payload: { objectKeys } } });
+      await this.audit.record(
+        {
+          orgId: organizationId,
+          actorType: "STAFF",
+          actorId: actor.sub,
+          action: "media.delete",
+          entity: "media",
+          entityId: mediaId,
+          before: { id: mediaId, kind: row.kind, status: media.status, petId: row.petId, visitId },
+          after: null,
+          ip,
+        },
+        tx,
+      );
+    });
+  }
+
+  /**
    * Used by Tasks 4, 7, 8 inside their transaction: a READY media of this
    * organization whose petId (and visitId when given) match and whose kind is
    * in `kinds`; else 400 MEDIA_INVALID. Takes `FOR SHARE` on the row so a
    * concurrent delete waits for the caller's transaction.
    */
-  async assertAttachable(
+  assertAttachable(
     tx: Prisma.TransactionClient,
     orgId: string,
     mediaId: string,
     want: { petId: string; visitId?: string; kinds: MediaKind[] },
   ): Promise<void> {
-    if (want.kinds.length === 0) throw invalid("media not attachable");
-    const visit = want.visitId === undefined ? Prisma.empty : Prisma.sql`AND visit_id = ${want.visitId}::uuid`;
-    const rows = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM media
-      WHERE id = ${mediaId}::uuid AND organization_id = ${orgId}::uuid AND status = 'READY'
-        AND pet_id = ${want.petId}::uuid AND kind::text IN (${Prisma.join(want.kinds)}) ${visit}
-      FOR SHARE`;
-    if (rows.length === 0) throw invalid("media not attachable");
+    return assertMediaAttachable(tx, orgId, mediaId, want);
   }
 }
 

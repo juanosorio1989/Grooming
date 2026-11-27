@@ -16,6 +16,7 @@ import { sizeClassFromWeight } from "@grooming/pricing";
 import { AuditService } from "../audit/audit.service.js";
 import { Encryptor } from "../auth/crypto/encryption.js";
 import { LocationService } from "../location/location.service.js";
+import { assertMediaAttachable } from "../media/media-attach.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { TenancyService } from "../tenancy/tenancy.service.js";
 import { PetAccessService } from "./pet-access.service.js";
@@ -251,6 +252,14 @@ export class PetsService {
     return this.prisma.$transaction(async (tx) => {
       const before = await this.load(tx, actor, id);
       const data = await this.fields(body, before);
+      // A READY PET_PHOTO of this pet, else 400 MEDIA_INVALID; null clears. The old photo stays (history).
+      if (body.photoMediaId !== undefined) {
+        if (body.photoMediaId !== null) {
+          await this.lockPet(tx, orgId, id);
+          await assertMediaAttachable(tx, orgId, body.photoMediaId, { petId: id, kinds: ["PET_PHOTO"] });
+        }
+        data.photoMediaId = body.photoMediaId;
+      }
       const row = await tx.pet.update({ where: { id }, data, include: withVaccines });
       await this.audRecord(actor, orgId, "pet.update", "pet", id, this.auditShape(before), { ...this.auditShape(row), medicalNotesChanged: body.medicalNotes !== undefined }, ip, tx);
       return this.view(row);
@@ -279,12 +288,28 @@ export class PetsService {
     return v;
   }
 
+  /** A set `cardMediaId` must be a READY VACCINE_CARD of this pet (400 MEDIA_INVALID). The old card stays (history). */
+  private async assertCard(tx: Prisma.TransactionClient, orgId: string, petId: string, cardMediaId: string | null | undefined): Promise<void> {
+    if (!cardMediaId) return;
+    await this.lockPet(tx, orgId, petId);
+    await assertMediaAttachable(tx, orgId, cardMediaId, { petId, kinds: ["VACCINE_CARD"] });
+  }
+
+  /**
+   * Pet row `FOR UPDATE` before the media `FOR SHARE` of an attach check: the
+   * same order as `DELETE /me` (pets, then their media), so the two never deadlock.
+   */
+  private async lockPet(tx: Prisma.TransactionClient, orgId: string, petId: string): Promise<void> {
+    await tx.$queryRaw`SELECT id FROM pet WHERE id = ${petId}::uuid AND organization_id = ${orgId}::uuid FOR UPDATE`;
+  }
+
   async createVaccine(actor: PetActor, petId: string, body: VaccineInput, ip: string | null): Promise<VaccineView> {
     const orgId = await this.tenancy.getOrgId();
     return this.prisma.$transaction(async (tx) => {
       await this.load(tx, actor, petId);
+      await this.assertCard(tx, orgId, petId, body.cardMediaId);
       const row = await tx.petVaccine.create({
-        data: { organizationId: orgId, petId, type: body.type, expiresOn: toDate(body.expiresOn) },
+        data: { organizationId: orgId, petId, type: body.type, expiresOn: toDate(body.expiresOn), cardMediaId: body.cardMediaId ?? null },
       });
       await this.audRecord(actor, orgId, "pet_vaccine.create", "pet_vaccine", row.id, null, { petId, ...vaccineView(row) }, ip, tx);
       return vaccineView(row);
@@ -296,11 +321,13 @@ export class PetsService {
     return this.prisma.$transaction(async (tx) => {
       await this.load(tx, actor, petId);
       const before = await this.loadVaccine(tx, petId, vid);
+      await this.assertCard(tx, orgId, petId, body.cardMediaId);
       const row = await tx.petVaccine.update({
         where: { id: vid },
         data: {
           ...(body.type !== undefined ? { type: body.type } : {}),
           ...(body.expiresOn !== undefined ? { expiresOn: toDate(body.expiresOn) } : {}),
+          ...(body.cardMediaId !== undefined ? { cardMediaId: body.cardMediaId } : {}),
           // An owner edit invalidates the staff verification.
           ...(actor.type === "CUSTOMER" ? { verifiedAt: null, verifiedByStaffId: null } : {}),
         },

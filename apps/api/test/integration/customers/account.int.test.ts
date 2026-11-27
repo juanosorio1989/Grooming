@@ -183,7 +183,10 @@ describe("/v1/me/export and DELETE /v1/me", () => {
       id: before.id,
       kind: "BEFORE",
       petId: f.petId,
+      visitId: past.visitId,
       createdAt: before.createdAt.toISOString(),
+      url: expect.stringContaining(encodeURI(before.objectKey)),
+      urlExpiresAt: expect.any(String),
     });
 
     for (let i = 2; i <= 5; i++) expect((await exportMe(token)).status).toBe(200);
