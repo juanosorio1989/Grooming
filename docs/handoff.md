@@ -42,10 +42,13 @@ Last update: 2026-11-27 · Plan 05 in progress on `feat/mvp-05-visits-media-real
 
 ## Blocked on the owner (before launch, not blocking code)
 
-- **WhatsApp:** no company/EIN yet (2026-11-21), so no Meta business verification and no WhatsApp sender in
-  Twilio Verify. OTP runs on SMS (`OTP_CHANNELS=sms`, the default); switch to `whatsapp,sms` once the sender is
-  active. Plan 06 visit notifications over WhatsApp need the same sender before real shops.
-- **Google production:** privacy-policy URL, production origin, Publish app; needs the domain and the Plan 07 web.
+- **SMS only (owner, 2026-11-27):** no WhatsApp for now. OTP stays on SMS (`OTP_CHANNELS=sms`) and Plan 06 sends
+  owner notifications by SMS. US notification SMS (not Verify) need a registered sender (A2P 10DLC or verified
+  toll-free); check Twilio's sole-proprietor path (no EIN yet) before Plan 06 goes live.
+- **Google production:** needs a domain (none yet; name candidates proposed 2026-11-27: Wagcast / wagcast.com
+  recommended), the privacy policy published at `https://<domain>/privacy` (draft in `docs/legal/`), then in Google
+  Cloud: verify the domain, authorized domain, Branding (name, support email, policy URL), production origin on the
+  OAuth client, Publish app.
 
 ## Spec change 2026-11-20
 

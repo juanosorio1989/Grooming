@@ -2,6 +2,10 @@
 
 Status: approved 2026-11-18 (mockups: https://claude.ai/artifact/Vn2VWpxCPYQC68d6xdWJhF)
 
+> **Change 2026-11-27 (owner):** no WhatsApp for now. Sign-in codes and owner notifications
+> (confirmations, reminders, visit updates) go by **SMS**. Where this spec says WhatsApp, read SMS
+> until the owner turns WhatsApp back on.
+
 ## Intent
 
 A booking and shop-management SaaS for **pet grooming shops in New York**
