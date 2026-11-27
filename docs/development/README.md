@@ -67,13 +67,15 @@ only lives for the job). `s3-init` runs through `run`, not `up --wait`, because
 ## Background workers
 
 Each worker runs on an unref'd interval; `0` turns it off (tests set all of
-them to `0` and call `runOnce` directly).
+them to `0` and call `runOnce` directly). The ETA and kennel overstay workers
+take a Postgres advisory lock per run, so with several API instances only one
+does the work each interval (see `docs/api/visits.md`, Workers).
 
 | Variable | Default | Worker |
 |---|---|---|
 | `HOLD_SWEEPER_INTERVAL_MS` | `60000` | releases expired booking holds |
-| `ETA_WORKER_INTERVAL_MS` | `300000` | recomputes visit ETAs |
-| `KENNEL_OVERSTAY_INTERVAL_MS` | `300000` | extends overstaying kennel segments |
+| `ETA_WORKER_INTERVAL_MS` | `300000` | recomputes visit ETAs (RECEIVED/IN_PROGRESS) and queues ETA notices |
+| `KENNEL_OVERSTAY_INTERVAL_MS` | `300000` | extends a READY pet's kennel to now + 15 min, flags kennel conflicts |
 | `MEDIA_PURGE_INTERVAL_MS` | `60000` | purges deleted and stale pending media |
 
 ## What the seed creates

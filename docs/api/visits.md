@@ -420,6 +420,41 @@ id order, `FOR UPDATE`):
 8. Outbox `appointment.changed` `{ appointmentId }`. After commit a realtime
    `segment` event for the visit.
 
+## Workers
+
+Two background workers (`eta.worker.ts`, `kennel-overstay.worker.ts`), each on
+its own interval (see `docs/development/README.md`, Background workers; `0` =
+off). `tick()` skips while a run is in progress, logs errors and never throws.
+`runOnce(now?)` opens one outer transaction (timeout 120 s) that only takes
+`pg_try_advisory_xact_lock(hashtext('<name>'))` and holds it for the whole run;
+when another app instance holds it the run returns zeros. Inside, each visit
+gets its own transaction (lock the `pet_visit` row `FOR UPDATE` → writes →
+outbox → commit → realtime publish), so one failing visit is logged and the run
+goes on.
+
+**ETA worker** (`ETA_WORKER_INTERVAL_MS`, lock `eta-worker`): every
+organization's RECEIVED/IN_PROGRESS visits. Per visit: recheck the status,
+`storeEta`, then `maybeQueueEtaNotice` with `etaNotifyThresholdMin` from the
+settings of the organization's oldest location (invalid settings → logged,
+organization skipped). After commit a realtime `visit` event when
+`ownerPageEtaChanged(prev, eta)` (a move of 5 min or more). Returns
+`{ visits, published, notices }`.
+
+**Kennel overstay worker** (`KENNEL_OVERSTAY_INTERVAL_MS`, lock
+`kennel-overstay`): READY visits with an occupying KENNEL segment ending before
+now + `KENNEL_OVERSTAY_EXTEND_MIN` (15) min. Per visit: recheck READY, set
+`ends_at` = `block_ends_at` = now + 15 min (`duration_min` stays the booking
+snapshot), clear `kennel_conflict_at`; after commit a realtime `visit` event.
+When the kennel is booked by someone else in that window the exclusion
+constraint answers `23P01`: nothing is extended, and a second transaction locks
+this visit, then the visits owning the colliding segments in id order, and sets
+`kennel_conflict_at` = now on all of them; after commit a `kennel_conflict`
+event per flagged visit. The day board shows `kennelConflict: true` while the
+flag is set. This visit's flag clears at its next successful extension or at
+check-out; the other visit's at its own next extension, check-in with a kennel,
+or check-out. While the conflict lasts, every run flags and publishes again.
+PICKED_UP visits are never extended. Returns `{ extended, conflicts }`.
+
 ## Staff visit view
 
 `StaffVisitView`: id, appointment and pet ids, pet name, status, `sizeClass`
