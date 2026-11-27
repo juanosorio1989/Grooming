@@ -20,6 +20,8 @@ Last update: 2026-11-25 · Plan 05 in progress on `feat/mvp-05-visits-media-real
   `/availability`, staff booking/move/cancel/no-show/walk-in, `GET /me/export`, `DELETE /me`. Every task reviewed by
   reviewer-opus; two independent final reviews; one fix wave (lock order, deadlock → 409 CONFLICT).
   Every 04b carry-over from 04a is done except the ones moved below.
+- Plan 05 Task 4 (media lifecycle) done the 04b carry-overs `media.purge` outbox worker (`MediaPurgeWorker`) and
+  export media download links (`GET /me/export` media carry presigned `url`s).
 
 ## Next
 
@@ -71,10 +73,8 @@ Last update: 2026-11-25 · Plan 05 in progress on `feat/mvp-05-visits-media-real
   - test the untested step paths (SKIP on DONE/SKIPPED, START on an unknown stage, READY with nothing open);
   - document one `PlannedStage` per stage;
   - `visit_step.client_ref` only deduplicates the latest write; decide whether offline needs a per-write log;
-  - from 04b: `media.purge` outbox worker (delete object keys from storage; `DELETE /me` writes the row);
   - from 04b: per-segment drag on the board (04b moves whole appointments); check-in re-planning when the size class changes;
   - from 04b: EMPLOYEE pet scope ignores a cancelled `pet_visit` inside a non-cancelled appointment; revisit with per-pet cancel;
-  - from 04b: export media download links (export lists media ids today).
 - Plan 06 (from 04b and 04a):
   - consume `appointment.booked` / `appointment.changed` / `appointment.cancelled` outbox rows (payload `{ appointmentId }`);
     the worker must skip deleted customers;

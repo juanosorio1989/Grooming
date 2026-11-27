@@ -100,8 +100,8 @@ is `400 MEDIA_INVALID`. `null` clears the link. Replacing or clearing never dele
 `PET_PHOTO`/`VACCINE_CARD` → `400 VALIDATION_FAILED` (they leave with `DELETE /me` or stay as
 history).
 
-Allowed while the visit is not `PICKED_UP`, or within 24 h of `report_published_at`; otherwise
-`409 REPORT_LOCKED`. One transaction: visit row `FOR UPDATE`, then the media row `FOR UPDATE`;
+Allowed before the visit's report is published and up to 24 h after `report_published_at` (the
+same lock as report edits); later `409 REPORT_LOCKED`, whatever the visit status. One transaction: visit row `FOR UPDATE`, then the media row `FOR UPDATE`;
 observations pointing at it get `media_id = null`; the row is deleted; one outbox
 `media.purge { objectKeys }` row (the final key, plus the staging key while `PENDING`); audit
 `media.delete` (entity `media`, `before = { id, kind, status, petId, visitId }`). The file itself is

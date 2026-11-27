@@ -199,6 +199,21 @@ describe("media lifecycle: attach, staff delete, purge worker, export links", ()
       expect((await call("delete", `/v1/staff/media/${open}`, owner)).status).toBe(204);
     });
 
+    it("READY visit published 25 h ago → 409 REPORT_LOCKED (report-edit lock, whatever the status); unpublished PICKED_UP → 204", async () => {
+      const old = await visitAt("READY", new Date(Date.now() - 25 * HOUR));
+      const locked = await uploadReady(owner, body("AFTER", { visitId: old.id }));
+      await old.finish();
+      const res = await call("delete", `/v1/staff/media/${locked}`, owner);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe("REPORT_LOCKED");
+      expect(await ctx.prisma.media.findUnique({ where: { id: locked } })).not.toBeNull();
+
+      const unpublished = await visitAt("PICKED_UP", null);
+      const open = await uploadReady(owner, body("AFTER", { visitId: unpublished.id }));
+      await unpublished.finish();
+      expect((await call("delete", `/v1/staff/media/${open}`, owner)).status).toBe(204);
+    });
+
     it("EMPLOYEE deletes their own upload → 204; someone else's → 403", async () => {
       const employee = await staffToken(ctx.app, { sub: f.staffA, org: f.orgId, role: "EMPLOYEE" });
       const visit = await visitAt("IN_PROGRESS");
@@ -298,6 +313,23 @@ describe("media lifecycle: attach, staff delete, purge worker, export links", ()
       expect(await worker.runOnce()).toEqual({ events: 1, stale: 0 });
       expect(await storage.head(key)).toBeNull();
     });
+  });
+
+  it("export leaves out an AFTER photo of an unpublished visit; once report_published_at is set it is listed with a url", async () => {
+    const visit = await visitAt("READY");
+    await segment(visit, f.staffA); // the export's appointment view needs a start time
+    const after = await uploadReady(reception, body("AFTER", { visitId: visit.id }));
+    await visit.finish();
+    const first = await call("get", "/v1/me/export", customer);
+    expect(first.status).toBe(200);
+    expect(first.body.media.map((m: { id: string }) => m.id)).not.toContain(after);
+
+    await ctx.prisma.petVisit.update({ where: { id: visit.id }, data: { reportPublishedAt: new Date() } });
+    const second = await call("get", "/v1/me/export", customer);
+    const item = second.body.media.find((m: { id: string }) => m.id === after);
+    expect(item).toMatchObject({ id: after, kind: "AFTER", petId: f.petId, visitId: visit.id });
+    const got = await fetch(item.url);
+    expect(got.status).toBe(200);
   });
 
   it("export lists a READY photo with a url that answers 200; PENDING media are left out", async () => {

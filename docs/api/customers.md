@@ -40,7 +40,8 @@ otherwise, because visits and media can still point to a removed pet),
 appointments: AppointmentView[] (bookings only, never holds), media: [{ id, kind, petId, visitId, createdAt,
 url, urlExpiresAt }] }`.
 Media covers every pet of the customer (also removed ones), `READY` rows only (`PENDING` uploads are
-left out); `url` is a presigned GET valid 600 s (`urlExpiresAt`), visit photos included.
+left out). Visit photos (`BEFORE`, `AFTER`, `STEP`) follow the owner rule of `GET /media/:id/url`:
+only once the visit's report is published. `url` is a presigned GET valid 600 s (`urlExpiresAt`).
 Never includes staff-only private notes or the Google `sub`.
 
 ## Account deletion (`DELETE /me`)

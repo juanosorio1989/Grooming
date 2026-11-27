@@ -87,6 +87,7 @@ describe("/v1/me/export and DELETE /v1/me", () => {
         petId: f.petId,
         position: 0,
         status: "PICKED_UP",
+        reportPublishedAt: new Date(Date.now() - 48 * 3600_000),
         sizeClassAtBooking: "M",
         coatTypeAtBooking: "SMOOTH",
         priceCentsQuoted: 4000,

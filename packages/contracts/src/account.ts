@@ -11,7 +11,8 @@ export type NotificationChannel = z.infer<typeof NotificationChannelSchema>;
 /**
  * `GET /me/export`: everything the shop holds about the signed-in customer.
  * Never contains staff-only private notes or provider subjects. Media: READY
- * rows only, each with a presigned GET `url` valid until `urlExpiresAt` (600 s).
+ * rows only (visit photos only once the visit's report is published), each with
+ * a presigned GET `url` valid until `urlExpiresAt` (600 s).
  */
 export const MeExportSchema = z.object({
   exportedAt: IsoInstantSchema,

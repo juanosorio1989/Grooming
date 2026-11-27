@@ -281,7 +281,7 @@ conclusions), because this branch writes production data and deletes files.
 
 **Files:**
 - Create: `apps/api/src/media/media-purge.worker.ts`, `apps/api/src/media/staff-media.controller.ts`
-- Modify: `packages/contracts/src/pets.ts` (`PetPatchSchema`/`PetInputBase` gain `photoMediaId: IdSchema.nullable().optional()`; `VaccineInputSchema` and patch gain `cardMediaId: IdSchema.nullable().optional()`), `apps/api/src/pets/pets.service.ts`
+- Modify: `packages/contracts/src/pets.ts` (`PetPatchSchema` only gains `photoMediaId: IdSchema.nullable().optional()` (not `PetInputBase`: a new pet has no photo of itself yet; upload, then PATCH); `VaccineInputSchema` and patch gain `cardMediaId: IdSchema.nullable().optional()`), `apps/api/src/pets/pets.service.ts`
 - Modify: `apps/api/src/customers/account.service.ts` (export: media links), `packages/contracts/src/account.ts`
 - Test: `apps/api/test/integration/media/media-lifecycle.int.test.ts`, existing pets and export tests stay green
 - Docs: `docs/api/media.md`, `docs/api/pets.md`, `docs/api/customers.md`
@@ -300,16 +300,16 @@ conclusions), because this branch writes production data and deletes files.
   }
   ```
 - Pet photo / vaccine card: setting `photoMediaId` (customer or staff) calls `assertAttachable(tx, orgId, id, { petId, kinds: ["PET_PHOTO"] })`; `cardMediaId` uses `["VACCINE_CARD"]`. Replacing or clearing a photo/card does not delete the old media (history); `null` clears.
-- `DELETE /staff/media/:id` (OWNER, RECEPTION; EMPLOYEE only for media they uploaded) — visit kinds only (`BEFORE`, `AFTER`, `STEP`), and only while the visit is not `PICKED_UP` or within 24 h of `report_published_at`; else `409 REPORT_LOCKED`. Clears `visit_observation.media_id` that point to it (FK is `SetNull`), deletes the row, writes one `media.purge` outbox row, audits `media.delete` → `204`.
-- Export (`GET /me/export`): every media item gains `url` and `urlExpiresAt` from `presignGet` (`READY` media only; `PENDING` omitted). `AccountExportSchema` media entries: `{ id, kind, petId, visitId, url, urlExpiresAt }`.
+- `DELETE /staff/media/:id` (OWNER, RECEPTION; EMPLOYEE only for media they uploaded) — visit kinds only (`BEFORE`, `AFTER`, `STEP`), and only before the report is published or up to 24 h after `report_published_at` (the report-edit lock, whatever the visit status); later `409 REPORT_LOCKED`. Clears `visit_observation.media_id` that point to it (FK is `SetNull`), deletes the row, writes one `media.purge` outbox row, audits `media.delete` → `204`.
+- Export (`GET /me/export`): every media item gains `url` and `urlExpiresAt` from `presignGet` (`READY` media only; `PENDING` omitted; `BEFORE`/`AFTER`/`STEP` only once the visit's report is published, the owner rule of `GET /media/:id/url`). `MeExportSchema` media entries: `{ id, kind, petId, visitId, createdAt, url, urlExpiresAt }`.
 
 - [ ] **Step 1: Write the failing tests** (`media-lifecycle.int.test.ts`)
   - owner sets `photoMediaId` to a READY `PET_PHOTO` of the same pet → 200, `GET /me/pets/:id` shows it; to a photo of another pet → 400 `MEDIA_INVALID`; to a `PENDING` media → 400; to a `VACCINE_CARD` → 400.
   - staff vaccine `cardMediaId` set to a READY `VACCINE_CARD` → 200.
-  - `DELETE /staff/media/:id` on an `AFTER` of a `READY` visit → 204, row gone, one `media.purge` outbox row with its key, an observation that pointed at it now has `mediaId: null`; on a `PET_PHOTO` → 400 `VALIDATION_FAILED`; 25 h after publish → 409 `REPORT_LOCKED`; EMPLOYEE deleting someone else's upload → 403.
+  - `DELETE /staff/media/:id` on an `AFTER` of a `READY` visit → 204, row gone, one `media.purge` outbox row with its key, an observation that pointed at it now has `mediaId: null`; on a `PET_PHOTO` → 400 `VALIDATION_FAILED`; 25 h after publish → 409 `REPORT_LOCKED` (READY and PICKED_UP alike); EMPLOYEE deleting someone else's upload → 403.
   - purge worker: an outbox row with two uploaded keys → `runOnce` → both `head` null, `processed_at` set, `events: 1`; a `PENDING` row created 25 h ago (object PUT to its staging key) → row deleted and staging `head` null, `stale: 1`; a `PENDING` row 1 h old → kept; a storage failure (override `StorageService.deleteMany` to throw) → `processed_at` stays null.
   - `DELETE /me` then `runOnce` → the customer's pet photo object is gone from storage (end-to-end of the 04b carry-over).
-  - export lists a READY photo with a `url` that answers 200.
+  - export lists a READY photo with a `url` that answers 200; an AFTER photo of an unpublished visit is left out, and listed with a `url` once `report_published_at` is set.
 - [ ] **Step 2: Run** `pnpm --filter @grooming/api test:int -- media-lifecycle`. Expected: FAIL.
 - [ ] **Step 3: Implement** the contract fields, pet/vaccine attach checks, staff delete, worker (registered in `MediaModule`), export links.
 - [ ] **Step 4: Run every check.** Expected: exit 0.

@@ -218,8 +218,8 @@ export class MediaService {
    * (`BEFORE`, `AFTER`, `STEP`) → 400 VALIDATION_FAILED; EMPLOYEE on media
    * they did not upload → 403. Then one transaction: visit row `FOR UPDATE`
    * (visit writes lock the visit first), media row `FOR UPDATE` (gone → 404).
-   * The visit must not be `PICKED_UP`, or its report was published less than
-   * 24 h ago; else 409 REPORT_LOCKED. Unlinks observations, deletes the row,
+   * The visit's report must be unpublished or published less than 24 h ago
+   * (the report-edit lock, whatever the visit status); else 409 REPORT_LOCKED. Unlinks observations, deletes the row,
    * writes one `media.purge` outbox row (final key; the staging key too while
    * PENDING) and audits `media.delete`. The worker deletes the objects later,
    * so a rolled-back delete never loses a file.
@@ -237,8 +237,8 @@ export class MediaService {
     const visitId = row.visitId;
 
     await this.prisma.$transaction(async (tx) => {
-      const visits = await tx.$queryRaw<{ status: string; report_published_at: Date | null }[]>`
-        SELECT status::text AS status, report_published_at FROM pet_visit
+      const visits = await tx.$queryRaw<{ report_published_at: Date | null }[]>`
+        SELECT report_published_at FROM pet_visit
         WHERE id = ${visitId}::uuid AND organization_id = ${organizationId}::uuid FOR UPDATE`;
       const locked = await tx.$queryRaw<{ object_key: string; status: string }[]>`
         SELECT object_key, status::text AS status FROM media
@@ -246,8 +246,9 @@ export class MediaService {
       const visit = visits[0];
       const media = locked[0];
       if (!visit || !media) throw notFound(); // deleted concurrently
+      // Same lock as report edits: open before publish and for 24 h after it, whatever the visit status.
       const published = visit.report_published_at;
-      const open = visit.status !== "PICKED_UP" || (published !== null && Date.now() - published.getTime() < MEDIA_DELETE_WINDOW_MS);
+      const open = published === null || Date.now() - published.getTime() < MEDIA_DELETE_WINDOW_MS;
       if (!open) throw new ConflictException({ code: "REPORT_LOCKED", message: "The report is locked; its photos can no longer be deleted" });
 
       await tx.visitObservation.updateMany({ where: { organizationId, mediaId }, data: { mediaId: null } });

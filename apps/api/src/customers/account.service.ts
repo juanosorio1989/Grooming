@@ -49,7 +49,8 @@ export class AccountService {
    * Deleted customer 401 first, then the rate limit (`me:export:<customerId>`, 5 per hour).
    * Every pet with vaccines (removed ones too, with `deletedAt`); bookings only (holds and released holds are left out);
    * READY media rows of every pet of the customer, each with a presigned GET `url`
-   * (600 s, `urlExpiresAt`); PENDING uploads are left out. Never private notes or
+   * (600 s, `urlExpiresAt`); PENDING uploads and visit photos (BEFORE, AFTER, STEP)
+   * of a visit whose report is not published are left out. Never private notes or
    * provider subjects.
    */
   async export(p: AccessClaims): Promise<MeExport> {
@@ -81,7 +82,13 @@ export class AccountService {
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       }),
       this.prisma.media.findMany({
-        where: { organizationId: orgId, status: "READY", pet: { customerId: p.sub } },
+        // Same rule as `GET /media/:id/url` for owners: visit photos only once the report is published.
+        where: {
+          organizationId: orgId,
+          status: "READY",
+          pet: { customerId: p.sub },
+          OR: [{ visitId: null }, { visit: { reportPublishedAt: { not: null } } }],
+        },
         select: { id: true, kind: true, petId: true, visitId: true, objectKey: true, createdAt: true },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       }),
