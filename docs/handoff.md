@@ -1,6 +1,6 @@
 # Handoff
 
-Last update: 2026-11-27 · Plan 05 implemented on `feat/mvp-05-visits-media-realtime` (Tasks 1-13 done); final branch reviews pending
+Last update: 2026-11-27 · Plan 05 implemented on `feat/mvp-05-visits-media-realtime` (Tasks 1-13 done); two final reviews done, fix wave applied, scoped re-review pending
 
 ## Done
 
@@ -30,8 +30,8 @@ Last update: 2026-11-27 · Plan 05 implemented on `feat/mvp-05-visits-media-real
 
 ## Next
 
-- Plan 05 close-out: two independent reviewer-opus final branch reviews (fresh context each), one fix wave with a
-  scoped re-review, push, PR, merge to `main`. The SDD ledger with every ruling and deferred minor is
+- Plan 05 close-out: the two independent final reviews are done and their fix wave is applied
+  (`.superpowers/sdd/05-visits-media-realtime/fix-wave.md`); next a scoped re-review, then push, PR, merge to `main`. The SDD ledger with every ruling and deferred minor is
   `.superpowers/sdd/05-visits-media-realtime/progress.md` (git-ignored); give it to the reviewers.
 - Then Plan 06 → 07 → 08 → 09.
 - Integration tests: `pnpm --filter @grooming/api test:int -- <name>` ignores the filter (full run ~7 min).
@@ -71,26 +71,41 @@ Last update: 2026-11-27 · Plan 05 implemented on `feat/mvp-05-visits-media-real
 - Known limits from 04b: kennels never pass local midnight (a late drop-off whose pickup grace passes midnight gets
   no slot, even with override); a residual deadlock while releasing an expired hold is answered 409 `CONFLICT`
   (client retries), never 500; `/me/pets*` answers 404 (not 401) for a deleted customer's still-valid access token.
-- Plan 05 follow-ups (open points from the Plan 05 work):
-  - `visit_step.client_ref` only deduplicates the latest write; decide whether offline needs a per-write log;
-  - reception corrections are bounded to >= check-in time; audit trail of skip reasons exists (`visit_step.skip`).
-- From Plan 05 to Plans 06-09:
+- From Plan 05 to Plans 06-09 (each follow-up names its plan):
   - Plan 06: send the `visit.received`, `visit.ready` (report published at Ready) and `visit.eta_changed` outbox rows (payload `{ visitId }`) as SMS; there is no pickup row; use
     `TrackingLinkService.linkFor` for the tracking link in messages; skip deleted customers;
   - Plans 07/08: SSE must be fetch-based (EventSource cannot send the bearer header for staff; the public tracking
-    stream is token-in-path); polling fallback exists;
+    stream is token-in-path); polling fallback exists; every stream ends after 30 min (the public one at its link
+    expiry if sooner), so clients reconnect;
+  - Plan 07: owner pet history pagination (the history returns the list in one page);
   - Plan 08: payment void or refund (payments are record-only today);
-  - kennel sharing between pets of one appointment;
-  - automatic re-planning when the size class changes at check-in (today a requote only);
-  - per-pet cancel, and with it the EMPLOYEE pet-scope revisit (a cancelled `pet_visit` inside a non-cancelled
-    appointment is ignored);
-  - pet history pagination (later; the owner history returns the list in one page);
-  - hardening: cap concurrent public SSE connections (per IP and per token).
+  - Plan 08: kennel sharing between pets of one appointment;
+  - Plan 08: automatic re-planning when the size class changes at check-in (today a requote only);
+  - Plan 08: per-pet cancel, and with it the EMPLOYEE pet-scope revisit (a cancelled `pet_visit` inside a
+    non-cancelled appointment is ignored);
+  - Plan 08: stored plans whose `duration_min` drifted from their times answer `MALFORMED_PLAN` on a segment move;
+    re-plan them (check-out and the overstay worker now keep kennel `duration_min` in step);
+  - Plan 08 UI: a 409 on a step or check-out retry means "refresh and show the current state";
+  - Plan 08: the kennel conflict is re-flagged and re-published every worker tick while it lasts; the overstay
+    extension publishes a `visit` event, consider event type `segment`;
+  - owner decision (Plan 08): EMPLOYEE reads allergies and temperament of any `?date=` on my-visits and the board
+    (decide whether to limit them to today, as pet notes are);
+  - Plan 09: cap concurrent public SSE connections (per IP and per token) and key the `track:ip` rate limit
+    correctly behind Cloudflare (`TRUST_PROXY`).
+- Plan 09 hardening (from the Plan 05 reviews):
+  - media purge worker: attempt counter and a batch transaction;
+  - media complete holds its transaction during the S3 copy;
+  - `uploads/` lifecycle (see below);
+  - `GET /me/export` answers 500 for an appointment without segments;
+  - test flake class: fixtures seeded from `Date.now()` near local midnight;
+  - holds race flake: `CONFLICT` vs `SLOT_TAKEN` under concurrency;
+  - workers: a session-level advisory lock instead of holding a pooled connection in an outer transaction;
+  - test gaps: T4 (purge), T6 M4, T7 M4, T9 OWNER check-out, T10 M4, T12 M3.
 - Plan 06 (from 04b and 04a):
   - consume `appointment.booked` / `appointment.changed` / `appointment.cancelled` outbox rows (payload `{ appointmentId }`);
     the worker must skip deleted customers;
   - link-notice `notify` decided inside the verify transaction (today a read just before it);
-  - consent capture at booking (WhatsApp checkbox);
+  - consent capture at booking (SMS consent checkbox);
   - scrub or detach the `notification_log` recipient on `DELETE /me`.
 - Plan 07: Turnstile on anonymous `POST /holds` (security-quality.md, "(call)"; anonymous holds can squat slots at
   20 per IP per 10 min); and from 04a (accept or polish): feature-off routes answer 400/401 before 404; empty `Authorization`

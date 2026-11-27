@@ -74,9 +74,20 @@ does the work each interval (see `docs/api/visits.md`, Workers).
 | Variable | Default | Worker |
 |---|---|---|
 | `HOLD_SWEEPER_INTERVAL_MS` | `60000` | releases expired booking holds |
-| `ETA_WORKER_INTERVAL_MS` | `300000` | recomputes visit ETAs (RECEIVED/IN_PROGRESS) and queues ETA notices |
+| `ETA_WORKER_INTERVAL_MS` | `300000` | recomputes visit ETAs (RECEIVED/IN_PROGRESS, today's appointments) and queues ETA notices |
 | `KENNEL_OVERSTAY_INTERVAL_MS` | `300000` | extends a READY pet's kennel to now + 15 min, flags kennel conflicts |
 | `MEDIA_PURGE_INTERVAL_MS` | `60000` | purges deleted and stale pending media |
+
+Database settings the workers need:
+
+- **Pool size:** the ETA and kennel overstay runs each hold one pooled
+  connection for the whole run (the advisory-lock transaction, up to 120 s)
+  and take a second one per visit. Keep Prisma's pool at `connection_limit`
+  ≥ 10 (a `DATABASE_URL` query parameter) so request traffic is not starved.
+- **Idle transaction timeout:** the lock transaction sits idle while the run
+  works on other connections. Postgres `idle_in_transaction_session_timeout`
+  must be `0` (off, the default) or above 120 s, or Postgres kills the lock
+  transaction mid-run. A session-level lock instead is a Plan 09 option.
 
 ## What the seed creates
 
