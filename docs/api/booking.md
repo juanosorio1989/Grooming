@@ -247,7 +247,7 @@ deadlock on the exclusion constraint; one wins (200) and the other gets this 409
 | --- | --- |
 | `PetRequestResolver.resolve(entries, owner)` | Pet entries (saved `petId` or inline `ref`) → engine `PetRequest`s plus a label per engine pet id. `owner` null = anonymous (a `petId` is 401). A set `owner` must be an active customer (401). Same 400/404 rules as `/availability` |
 | `assertNewPetSizes(entries, thresholds)` (`pet-requests.ts`) | A new pet's stated `sizeClass` must match its `weightG` (location `sizeThresholdsLb`): 400 `pets.<i>.sizeClass`. Holds and staff bookings |
-| `PetRequestResolver.fromAppointment(id)` | Rebuilds the request of an appointment from its visits (position order, `CANCELLED` visits skipped, size and coat snapshots, services, preferred groomer or `"ANY"`). 404 if not in the organization; 409 `CONFLICT` if a visit has no saved pet yet |
+| `PetRequestResolver.fromAppointment(id)` | Rebuilds the request of an appointment from its visits (position order, `CANCELLED` visits skipped, size from `size_class_at_checkin` when set (weighed at check-in) else the booking snapshot, coat snapshot, services, preferred groomer or `"ANY"`). 404 if not in the organization; 409 `CONFLICT` if a visit has no saved pet yet |
 | `slotFromView` / `toSlotView` (`slot-codec.ts`) | Slot view ↔ engine slot. The engine pet id is the `petId` or `ref`; a view pet missing from the labels is 400 |
 | `verdictError(reason)` | `EMPLOYEE_UNAVAILABLE`, `RESOURCE_UNAVAILABLE`, `TOO_SOON` → 409 `SLOT_TAKEN`; any other rejection → 400 `VALIDATION_FAILED`, `detail` = reason |
 | `engineError(err)` | Engine input errors → 400 (see [Availability](availability.md#errors)) |

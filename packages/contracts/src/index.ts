@@ -15,3 +15,4 @@ export * from "./booking";
 export * from "./account";
 export * from "./media";
 export * from "./realtime";
+export * from "./visits";

@@ -21,6 +21,7 @@ import { ResourcesModule } from "./resources/resources.module.js";
 import { StaffModule } from "./staff/staff.module.js";
 import { SettingsModule } from "./settings/settings.module.js";
 import { TenancyModule } from "./tenancy/tenancy.module.js";
+import { VisitsModule } from "./visits/visits.module.js";
 
-@Module({ imports: [ConfigModule, PrismaModule, RedisModule, RateLimitModule, TenancyModule, LocationModule, AuditModule, MailModule, AuthModule, HealthModule, SettingsModule, ResourcesModule, CatalogModule, StaffModule, CustomersModule, PetsModule, PublicModule, BookingModule, AvailabilityModule, BookingApiModule, MediaModule, RealtimeModule] })
+@Module({ imports: [ConfigModule, PrismaModule, RedisModule, RateLimitModule, TenancyModule, LocationModule, AuditModule, MailModule, AuthModule, HealthModule, SettingsModule, ResourcesModule, CatalogModule, StaffModule, CustomersModule, PetsModule, PublicModule, BookingModule, AvailabilityModule, BookingApiModule, MediaModule, RealtimeModule, VisitsModule] })
 export class AppModule {}

@@ -351,10 +351,19 @@ export class PetsService {
     const orgId = await this.tenancy.getOrgId();
     return this.prisma.$transaction(async (tx) => {
       await this.load(tx, actor, petId);
-      const before = await this.loadVaccine(tx, petId, vid);
-      const row = await tx.petVaccine.update({ where: { id: vid }, data: { verifiedAt: new Date(), verifiedByStaffId: actor.claims.sub } });
-      await this.audRecord(actor, orgId, "pet_vaccine.verify", "pet_vaccine", vid, { petId, ...vaccineView(before) }, { petId, ...vaccineView(row) }, ip, tx);
-      return vaccineView(row);
+      return vaccineView(await this.verifyVaccineInTx(tx, actor, orgId, petId, vid, ip));
     });
+  }
+
+  /**
+   * Marks vaccine `vid` of `petId` verified by the actor and audits
+   * `pet_vaccine.verify`, inside the caller's transaction (check-in uses it).
+   * A vaccine of another pet is 404. The caller has already checked access to the pet.
+   */
+  async verifyVaccineInTx(tx: Prisma.TransactionClient, actor: PetActor, orgId: string, petId: string, vid: string, ip: string | null): Promise<PetVaccine> {
+    const before = await this.loadVaccine(tx, petId, vid);
+    const row = await tx.petVaccine.update({ where: { id: vid }, data: { verifiedAt: new Date(), verifiedByStaffId: actor.claims.sub } });
+    await this.audRecord(actor, orgId, "pet_vaccine.verify", "pet_vaccine", vid, { petId, ...vaccineView(before) }, { petId, ...vaccineView(row) }, ip, tx);
+    return row;
   }
 }

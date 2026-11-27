@@ -92,8 +92,9 @@ export class PetRequestResolver {
 
   /**
    * The request of an existing appointment, rebuilt from its visits in
-   * position order (CANCELLED visits skipped): species from the pet, size and
-   * coat from the booking snapshot, services from `pet_visit_service`,
+   * position order (CANCELLED visits skipped): species from the pet, size from
+   * the check-in snapshot when set (weighed at the desk), else the booking
+   * snapshot, coat from the booking snapshot, services from `pet_visit_service`,
    * preferred groomer or "ANY".
    * 404 when the appointment is not in this organization. Only appointments
    * whose visits all have a saved pet can be rebuilt (a hold with a pending
@@ -111,6 +112,7 @@ export class PetRequestResolver {
           select: {
             petId: true,
             sizeClassAtBooking: true,
+            sizeClassAtCheckin: true,
             coatTypeAtBooking: true,
             preferredGroomerId: true,
             pet: { select: { species: true } },
@@ -130,7 +132,7 @@ export class PetRequestResolver {
       pets.push({
         petId: v.petId,
         species: v.pet.species,
-        sizeClass: v.sizeClassAtBooking,
+        sizeClass: v.sizeClassAtCheckin ?? v.sizeClassAtBooking,
         coatType: v.coatTypeAtBooking,
         serviceIds: v.services.map((s) => s.serviceId),
         preferredGroomerId: v.preferredGroomerId ?? "ANY",
