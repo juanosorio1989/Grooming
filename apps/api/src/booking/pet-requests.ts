@@ -98,9 +98,10 @@ export class PetRequestResolver {
    * preferred groomer or "ANY".
    * 404 when the appointment is not in this organization. Only appointments
    * whose visits all have a saved pet can be rebuilt (a hold with a pending
-   * pet cannot): 409 CONFLICT otherwise.
+   * pet cannot): 409 CONFLICT otherwise. `size: "booking"` uses the booking snapshot only (the
+   * size the stored segments were planned with; the per-segment move re-times that plan).
    */
-  async fromAppointment(appointmentId: string): Promise<ResolvedPets> {
+  async fromAppointment(appointmentId: string, opts: { size?: "checkin" | "booking" } = {}): Promise<ResolvedPets> {
     const orgId = await this.tenancy.getOrgId();
     const appt = await this.prisma.appointment.findFirst({
       where: { id: appointmentId, organizationId: orgId },
@@ -132,7 +133,7 @@ export class PetRequestResolver {
       pets.push({
         petId: v.petId,
         species: v.pet.species,
-        sizeClass: v.sizeClassAtCheckin ?? v.sizeClassAtBooking,
+        sizeClass: opts.size === "booking" ? v.sizeClassAtBooking : (v.sizeClassAtCheckin ?? v.sizeClassAtBooking),
         coatType: v.coatTypeAtBooking,
         serviceIds: v.services.map((s) => s.serviceId),
         preferredGroomerId: v.preferredGroomerId ?? "ANY",

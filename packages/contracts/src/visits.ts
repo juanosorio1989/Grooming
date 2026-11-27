@@ -278,3 +278,58 @@ export const MyVisitSchema = z.object({
   nextStage: z.string().nullable(),
 });
 export type MyVisit = z.infer<typeof MyVisitSchema>;
+
+/** `GET /staff/board?date=&locationId=`: `locationId` defaults to the default location (another one is 404). */
+export const BoardQuerySchema = z.object({ date: IsoDateSchema, locationId: IdSchema.optional() }).strict();
+export type BoardQuery = z.infer<typeof BoardQuerySchema>;
+
+/** `GET /staff/board/stream?date=`: SSE of the default location's board channel for that local day. */
+export const BoardStreamQuerySchema = z.object({ date: IsoDateSchema }).strict();
+export type BoardStreamQuery = z.infer<typeof BoardStreamQuerySchema>;
+
+/**
+ * One segment on the board. `sizeClass` = size at check-in, else at booking. `currentStep` = the
+ * visit's IN_PROGRESS step, else its last DONE step (by sort), else null (not checked in).
+ */
+export const BoardSegmentSchema = z.object({
+  segmentId: IdSchema,
+  appointmentId: IdSchema,
+  visitId: IdSchema,
+  petId: IdSchema,
+  petName: z.string(),
+  species: SpeciesSchema,
+  sizeClass: SizeClassSchema,
+  stage: z.enum(["BATH", "DRY", "GROOM", "FINISH", "KENNEL"]),
+  startsAt: IsoInstantSchema,
+  endsAt: IsoInstantSchema,
+  appointmentStatus: AppointmentStatusSchema,
+  visitStatus: PetVisitStatusSchema,
+  currentStep: VisitStepViewSchema.shape.stage.nullable(),
+  etaAt: IsoInstantSchema.nullable(),
+  kennelConflict: z.boolean(),
+  allergies: z.array(z.string()),
+});
+export type BoardSegment = z.infer<typeof BoardSegmentSchema>;
+
+/** The day board: one column per staff member (by display name), one row per kennel (by name). */
+export const BoardViewSchema = z.object({
+  date: IsoDateSchema,
+  locationId: IdSchema,
+  columns: z.array(z.object({ staffId: IdSchema, displayName: z.string(), segments: z.array(BoardSegmentSchema) })),
+  kennels: z.array(z.object({ resourceId: IdSchema, name: z.string(), segments: z.array(BoardSegmentSchema) })),
+});
+export type BoardView = z.infer<typeof BoardViewSchema>;
+
+/**
+ * `PATCH /staff/segments/:id` (OWNER, RECEPTION): new start of one work segment (duration kept).
+ * `staffUserId`/`resourceId` absent = keep; `resourceId: null` clears it. `override` as in staff booking.
+ */
+export const SegmentMoveSchema = z
+  .object({
+    startsAt: IsoInstantSchema,
+    staffUserId: IdSchema.optional(),
+    resourceId: IdSchema.nullable().optional(),
+    override: z.boolean().default(false),
+  })
+  .strict();
+export type SegmentMove = z.infer<typeof SegmentMoveSchema>;

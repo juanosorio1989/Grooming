@@ -41,10 +41,12 @@ Per pet, in one transaction (any error rolls back every pet):
    `requote` = sum over the visit's services of the matrix price and duration
    for the new class and `coat_type_at_booking` (a missing row → 400
    `NO_PRICE_FOR_PET`), and `price_cents_final = requote.priceCents`.
-   Segments are **not** re-planned: after check-in a size change is not
-   re-planned automatically; reception uses the per-segment move (Plan 05
-   Task 10) or the Plan 08 board. The staff move of a still `BOOKED`
-   appointment rebuilds the pet with `size_class_at_checkin ?? size_class_at_booking`.
+   Segments are **not** re-planned: after check-in a size change keeps the
+   booked durations. The per-segment move ([Segment move](#segment-move))
+   only re-times that stored plan (it validates with the booking size), so
+   re-planning durations after a size change stays with Plan 08. The staff
+   move of a still `BOOKED` appointment rebuilds the pet with
+   `size_class_at_checkin ?? size_class_at_booking`.
 3. **Price adjust.** `price_cents_final = (price_cents_final ?? price_cents_quoted) + cents`
    (below 0 → 400 `VALIDATION_FAILED` on `pets.<i>.priceAdjust.cents`),
    `price_adjust_reason` stored, audit `visit.price_adjust`
@@ -320,6 +322,104 @@ visit's kennel resource name or null), `mySegments` (`id`, `stage`, `startsAt`,
 | `RECEIVED`/`IN_PROGRESS` with no `PENDING` work step | `READY` / `READY` (READY closes an open work step) |
 | Any other status (`BOOKED`, `READY`, `PICKED_UP`) or no steps | null / null |
 
+## Day board
+
+`GET /staff/board?date=&locationId=` (all staff roles) → `200 BoardView`
+(`apps/api/src/visits/board.service.ts`).
+
+Query (`BoardQuerySchema`, strict): `date` (local `YYYY-MM-DD`, required),
+`locationId` (optional; anything other than the default location → 404
+`NOT_FOUND`, also another organization's location).
+
+- **Segments:** those starting on the local `date` (location time zone) of
+  `BOOKED`/`IN_SHOP`/`COMPLETED` appointments at the location, for visits with
+  a saved pet that are not `CANCELLED`/`NO_SHOW`. `HELD`, `CANCELLED` and
+  `NO_SHOW` appointments are never shown.
+- **Columns:** active staff with an employee profile and working hours at the
+  location on that weekday, plus every staff member who has a segment that day
+  (so no segment is hidden), ordered by display name (employee display name,
+  else `"Staff"`), then id. A column holds that person's work segments in start order.
+- **Kennels:** active `KENNEL` resources of the location, plus any kennel with
+  a segment that day, ordered by name; each holds its `KENNEL` segments.
+- **EMPLOYEE:** only their own column (always present, only their segments)
+  and `kennels: []`.
+
+`BoardSegment`: segment, appointment, visit and pet ids, pet name, species,
+`sizeClass` (check-in size, else booking size), `stage`, `startsAt`, `endsAt`,
+`appointmentStatus`, `visitStatus`, `currentStep` (the visit's `IN_PROGRESS`
+step, else its last `DONE` step by sort, else null), `etaAt`, `kennelConflict`
+(`kennel_conflict_at` is set) and the pet's `allergies`.
+
+## Board stream
+
+`GET /staff/board/stream?date=` (all staff roles; normal `Authorization`
+header, so web clients use fetch streaming, not `EventSource`) → SSE
+(`text/event-stream`) of `boardChannel(org, defaultLocation, date)`.
+
+Query (`BoardStreamQuerySchema`, strict): `date` (required). Each message is
+`event: <type>` (`visit` or `segment`) with `data` = the wire `VisitEvent`
+only: routing fields (`orgId`, `locationId`, `date`, `staffIds`) are never
+sent (`toSse` re-parses with `VisitEventSchema`). A `ping` event every 25 s.
+EMPLOYEE receives only events whose visit has a segment of theirs
+(`staffIds` includes them); a segment moved away from someone still reaches
+their stream once (the move adds the previous employee to `staffIds`).
+Clients refetch `GET /staff/board` on an event.
+
+## Segment move
+
+`PATCH /staff/segments/:id` (OWNER, RECEPTION; EMPLOYEE 403) →
+`200 StaffAppointmentView` (`apps/api/src/visits/segment-move.service.ts`).
+
+Body (`SegmentMoveSchema`, strict): `startsAt` (new start; the duration is
+kept), `staffUserId?` (absent = keep), `resourceId?` (absent = keep, `null`
+clears), `override` (default false; as in staff booking: ignores working
+hours, location hours and the drop-off window; pass it again for an
+appointment that was booked with it).
+
+| Case | Answer |
+|---|---|
+| `startsAt` more than 400 days from now | 400 `VALIDATION_FAILED` |
+| Unknown segment, another organization's, a hold's | 404 `NOT_FOUND` |
+| `resourceId` not an active resource of the location | 404 `NOT_FOUND` |
+| Appointment not `BOOKED`/`IN_SHOP` | 409 `CONFLICT` |
+| A `KENNEL` segment, a segment of a cancelled visit, or a work segment whose step is not `PENDING` (absent = not checked in = allowed) | 409 `CONFLICT` |
+| New start earlier than now rounded down to the slot grid | 409 `SLOT_TAKEN` |
+| `validatePlan` rejects the re-timed plan | `verdictError`: employee/resource busy → 409 `SLOT_TAKEN`; not qualified, malformed (gap rules, wait-mode 15-min gap, idle time, outside the day) → 400 `VALIDATION_FAILED` with the reason in `detail` |
+| A race lost at write time (`23P01`) | 409 `SLOT_TAKEN`; nothing changes |
+
+How the plan is re-timed (one transaction: appointment row, then its visits in
+id order, `FOR UPDATE`):
+
+1. The request is rebuilt with `fromAppointment(id, { size: "booking" })`
+   (the size the stored segments were planned with) and preferred groomer
+   `"ANY"` (staff pick the employee explicitly).
+2. `slotFromSegments` rebuilds the engine slot from the live visits' stored
+   segments (`slot-codec.ts`).
+3. `retimeSlot` (`segment-retime.ts`) moves the segment, sets the new
+   employee/resource, recomputes `blockEnd` for every work segment of that pet
+   (`blockEndFor`: the buffer depends on the next segment), stretches or
+   shrinks a drop-off `KENNEL` segment to the new last work end +
+   `pickupGraceMin`, and recomputes `readyAt` (and, in wait mode, the start).
+4. `validatePlan` in STAFF mode with `override`, against the context loaded
+   without the appointment's own rows, with `now = min(now, slot.start)` so an
+   appointment that already started is not `TOO_SOON` (the moved segment was
+   checked against now above).
+5. Every row whose values changed is written (normally the moved one, maybe
+   its previous neighbour's `block_ends_at` and the kennel). A wait-mode
+   `KENNEL` segment added at check-in also ends at the new last work end +
+   `pickupGraceMin`. Changed rows stop occupying first, then are rewritten
+   with their own `occupies` back, so only collisions with other bookings fail.
+6. `estimated_ready_at` = the new `readyAt`, `manage_version + 1`; when the
+   visit is checked in (`RECEIVED`/`IN_PROGRESS`), `storeEta` and the
+   debounced `visit.eta_changed` notice (`maybeQueueEtaNotice`).
+7. Audit `segment.move` on the segment: `before` = start, staff, resource,
+   `estimatedReadyAt`; `after` = appointment and visit ids, stage, new start,
+   staff, resource, `estimatedReadyAt`, `override`, and `segments` (each
+   changed row: id, stage, before/after `startsAt`, `endsAt`, `blockEndsAt`,
+   `staffUserId`, `resourceId`). Never names or phones.
+8. Outbox `appointment.changed` `{ appointmentId }`. After commit a realtime
+   `segment` event for the visit.
+
 ## Staff visit view
 
 `StaffVisitView`: id, appointment and pet ids, pet name, status, `sizeClass`
@@ -337,4 +437,6 @@ display name, else `"Staff"`; never an email).
 | `staffVisitView(db, visitId)` | Builds the staff view (caller checked access) |
 | `storeEta(tx, visitId, now)` | `estimateReady` over `plannedStages(segments)` and the steps; stores `eta_at`; returns `{ eta, prev }` |
 | `reportEditableUntil` / `isReportEditable` | The report-edit lock (see [Report edits](#report-edits)) |
+| `slotFromSegments(appt, segments, labels)` (`booking/slot-codec.ts`) | Engine slot from stored segments: pets in label order, work segments in stage order, the kennel last in drop-off mode (a wait-mode check-in kennel is left out); start = `dropOffAt` or the earliest work start |
+| `retimeSlot(slot, change, opts)` | One work segment moved, then `blockEnd`, drop-off kennel, `readyAt` and wait-mode start made engine-consistent again |
 | `visitEnvelope(db, visitId, type, step?)` | Realtime envelope after commit: location, local date of the first work segment, staff ids of the segments; `step` = the touched step or null |
