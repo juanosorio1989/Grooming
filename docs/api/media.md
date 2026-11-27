@@ -101,7 +101,7 @@ is `400 MEDIA_INVALID`. `null` clears the link. Replacing or clearing never dele
 history).
 
 Allowed before the visit's report is published and up to 24 h after `report_published_at` (the
-same lock as report edits); later `409 REPORT_LOCKED`, whatever the visit status. One transaction: visit row `FOR UPDATE`, then the media row `FOR UPDATE`;
+same lock as report edits, the shared `isReportEditable` in `apps/api/src/visits/report-lock.ts`); later `409 REPORT_LOCKED`, whatever the visit status. One transaction: visit row `FOR UPDATE`, then the media row `FOR UPDATE`;
 observations pointing at it get `media_id = null`; the row is deleted; one outbox
 `media.purge { objectKeys }` row (the final key, plus the staging key while `PENDING`); audit
 `media.delete` (entity `media`, `before = { id, kind, status, petId, visitId }`). The file itself is

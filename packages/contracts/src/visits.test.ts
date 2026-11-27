@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { CheckInResultSchema, CheckInSchema, StaffVisitViewSchema, StepCorrectionSchema, StepWriteSchema } from "./visits";
+import {
+  CheckInResultSchema,
+  CheckInSchema,
+  MyVisitsQuerySchema,
+  ObservationCreateSchema,
+  ReportPatchSchema,
+  StaffVisitViewSchema,
+  StepCorrectionSchema,
+  StepWriteSchema,
+} from "./visits";
 
 const V1 = "0194b2a0-0000-7000-8000-000000000001";
 const V2 = "0194b2a0-0000-7000-8000-000000000002";
@@ -98,5 +107,37 @@ describe("StepCorrectionSchema", () => {
   it("rejects an empty body and unknown keys", () => {
     expect(StepCorrectionSchema.safeParse({}).success).toBe(false);
     expect(StepCorrectionSchema.safeParse({ startedAt: null, extra: 1 }).success).toBe(false);
+  });
+});
+
+describe("ObservationCreateSchema", () => {
+  const ref = "0194b2a0-0000-4000-8000-0000000000aa";
+  it("accepts kind, severity, clientRef; trims the note; rejects unknown keys and a 501-char note", () => {
+    expect(ObservationCreateSchema.parse({ kind: "MATTING", severity: "LOW", note: " knots ", clientRef: ref }).note).toBe("knots");
+    expect(ObservationCreateSchema.safeParse({ kind: "MATTING", severity: "LOW", clientRef: ref, extra: 1 }).success).toBe(false);
+    expect(ObservationCreateSchema.safeParse({ kind: "MATTING", severity: "LOW", clientRef: ref, note: "x".repeat(501) }).success).toBe(false);
+    expect(ObservationCreateSchema.safeParse({ kind: "BITES", severity: "LOW", clientRef: ref }).success).toBe(false);
+    expect(ObservationCreateSchema.safeParse({ kind: "MATTING", severity: "LOW" }).success).toBe(false);
+  });
+});
+
+describe("ReportPatchSchema", () => {
+  it("needs at least one key; null clears; nextVisitWeeks 1..52; strict", () => {
+    expect(ReportPatchSchema.safeParse({}).success).toBe(false);
+    expect(ReportPatchSchema.parse({ summaryNote: null })).toEqual({ summaryNote: null });
+    expect(ReportPatchSchema.parse({ nextVisitWeeks: 6 })).toEqual({ nextVisitWeeks: 6 });
+    expect(ReportPatchSchema.safeParse({ nextVisitWeeks: 0 }).success).toBe(false);
+    expect(ReportPatchSchema.safeParse({ nextVisitWeeks: 53 }).success).toBe(false);
+    expect(ReportPatchSchema.safeParse({ summaryNote: "x".repeat(2001) }).success).toBe(false);
+    expect(ReportPatchSchema.safeParse({ summaryNote: "ok", extra: 1 }).success).toBe(false);
+  });
+});
+
+describe("MyVisitsQuerySchema", () => {
+  it("accepts an optional ISO date; rejects bad dates and unknown keys", () => {
+    expect(MyVisitsQuerySchema.parse({})).toEqual({});
+    expect(MyVisitsQuerySchema.parse({ date: "2026-11-27" })).toEqual({ date: "2026-11-27" });
+    expect(MyVisitsQuerySchema.safeParse({ date: "2026-02-30" }).success).toBe(false);
+    expect(MyVisitsQuerySchema.safeParse({ date: "2026-11-27", x: "1" }).success).toBe(false);
   });
 });

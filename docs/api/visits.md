@@ -156,6 +156,109 @@ real publish time), audit `visit_step.correct` (`before`/`after`: times and
 performer ids; `after` also visit id, stage, status), `storeEta`, and after
 commit a realtime `visit` event for the corrected step.
 
+## Observations
+
+`POST /staff/visits/:id/observations` (all staff roles; EMPLOYEE scope as for
+steps, else 404) → `201 ObservationView`, or `200` with the existing row for a
+replayed `clientRef`.
+
+Body (`ObservationCreateSchema`, strict): `kind` (`MATTING`, `FLEAS`, `TICKS`,
+`SKIN_IRRITATION`, `EAR_ISSUE`, `NAIL_ISSUE`, `LUMP`, `OTHER`), `severity`
+(`LOW`, `MEDIUM`, `HIGH`), `note?` (trimmed, max 500; blank → null),
+`mediaId?`, `clientRef` (uuid).
+
+In one transaction, after the visit row is locked:
+
+1. **Replay.** An observation with this `clientRef` in the organization (its
+   own unique `(organization_id, client_ref)`, not `visit_write`) → `200` with
+   that row, whatever the visit status now (a queue that syncs after pickup
+   still lands). The `clientRef` belongs to another visit → `409 CONFLICT`.
+2. Visit `RECEIVED`, `IN_PROGRESS` or `READY`, else `409 CONFLICT`.
+3. `mediaId` → `MediaService.assertAttachable({ petId, visitId, kinds: [STEP, BEFORE, AFTER] })`:
+   a `READY` photo of this pet **and** this visit, else `400 MEDIA_INVALID`
+   (Review Focus 4: another pet's photo, another visit's photo, a `PENDING`
+   photo or a `PET_PHOTO`).
+4. Insert with `recorded_by_staff_id` = the caller.
+
+No audit, outbox row or realtime event (owners see observations with the
+published report). The same `clientRef` committed in parallel → `200` replay
+(same visit) or `409 CONFLICT` (another visit), never 500.
+
+`ObservationView`: id, kind, severity, note, mediaId, `recordedBy`
+(`{ id, displayName }`, employee display name else `"Staff"`), `createdAt`.
+
+## Report edits
+
+`PATCH /staff/visits/:id/report` (all staff roles; EMPLOYEE scope) →
+`200 ReportView`.
+
+Body (`ReportPatchSchema`, strict, at least one key): `summaryNote?`,
+`recommendations?` (trimmed, max 2000; null or blank clears), `nextVisitWeeks?`
+(1-52 or null).
+
+After the visit row is locked:
+
+| Report state | Rule |
+|---|---|
+| No row, or a row not yet published | Visit `RECEIVED`/`IN_PROGRESS`/`READY` (else `409 CONFLICT`); the row is created (`published_at` null) or updated; no audit |
+| Published, now < `report_published_at` + 24 h | Updated; audit `visit_report.edit` (entity `visit_report`, id = visit id; `before`/`after`: `summaryNoteLength`, `recommendationsLength`, `nextVisitWeeks`, `after` also `visitId` and `publishedAt`; never the text) |
+| Published, 24 h or more ago | `409 REPORT_LOCKED`, nothing written |
+
+Text written before Ready is kept: `publishReport` upserts the row and only
+sets `published_at`. No outbox row or realtime event.
+
+`ReportView`: `summaryNote`, `recommendations`, `nextVisitWeeks`,
+`publishedAt`, `editableUntil` (publish time + 24 h; null while unpublished).
+
+### Report-edit lock (`report-lock.ts`)
+
+One rule for report edits and `DELETE /staff/media/:id`: editable while
+unpublished, and strictly before `pet_visit.report_published_at` + 24 h
+(`REPORT_EDIT_WINDOW_MS`), with the app clock (`new Date()`).
+`publishReport` writes the same instant to `pet_visit.report_published_at` and
+`visit_report.published_at`; step corrections move neither.
+
+| Helper | What it does |
+|---|---|
+| `reportEditableUntil(publishedAt)` | Publish time + 24 h, or null |
+| `isReportEditable(publishedAt, now)` | True while unpublished or before publish time + 24 h |
+
+## Staff visit detail
+
+`GET /staff/visits/:id` (all staff roles; EMPLOYEE scope) →
+`200 StaffVisitDetail`: the staff visit view plus
+
+- `pet`: the full `PetView`, medical notes decrypted (an EMPLOYEE only reaches
+  a visit they work on);
+- `observations`: oldest first;
+- `media`: the visit's `READY` photos (`BEFORE`, `AFTER`, `STEP`), oldest first;
+- `report`: `ReportView` or null when no row exists yet;
+- `services`: `{ serviceId, name }` per booked service.
+
+A visit without a saved pet (a hold) → 404.
+
+## My visits
+
+`GET /staff/my-visits?date=` (all staff roles; any role gets its own
+segments) → `200 MyVisit[]`.
+
+Query (`MyVisitsQuerySchema`, strict): `date?` (ISO date; default today in the
+location time zone). Lists the caller's segments that start within that local
+day, on visits that are not `CANCELLED`/`NO_SHOW`, have a saved pet and are not
+holds, one item per visit, ordered by the caller's first segment start.
+
+Each item: `visit` (`StaffVisitView`), `pet` (`id`, `name`, `species`, `breed`,
+`sizeClass` = the visit's size at check-in, else at booking, `allergies`,
+`temperament`, `hasMedicalNotes`; never the notes text), `kennelName` (the
+visit's kennel resource name or null), `mySegments` (`id`, `stage`, `startsAt`,
+`endsAt`) and the next tap:
+
+| Visit | `nextAction` / `nextStage` |
+|---|---|
+| `RECEIVED`/`IN_PROGRESS` with a `PENDING` work step | `START` / the first `PENDING` work stage (by `sort`) |
+| `RECEIVED`/`IN_PROGRESS` with no `PENDING` work step | `READY` / `READY` (READY closes an open work step) |
+| Any other status (`BOOKED`, `READY`, `PICKED_UP`) or no steps | null / null |
+
 ## Staff visit view
 
 `StaffVisitView`: id, appointment and pet ids, pet name, status, `sizeClass`
@@ -172,4 +275,5 @@ display name, else `"Staff"`; never an email).
 | `VisitAccess.employeeWhere(staffId)` | The EMPLOYEE scope as a Prisma where-fragment (`employeeVisitWhere`, shared with media) |
 | `staffVisitView(db, visitId)` | Builds the staff view (caller checked access) |
 | `storeEta(tx, visitId, now)` | `estimateReady` over `plannedStages(segments)` and the steps; stores `eta_at`; returns `{ eta, prev }` |
+| `reportEditableUntil` / `isReportEditable` | The report-edit lock (see [Report edits](#report-edits)) |
 | `visitEnvelope(db, visitId, type, step?)` | Realtime envelope after commit: location, local date of the first work segment, staff ids of the segments; `step` = the touched step or null |

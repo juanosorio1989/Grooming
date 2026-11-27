@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { AppointmentStatusSchema } from "./booking";
 import { SizeClassSchema } from "./catalog";
-import { IdSchema, IsoInstantSchema, MoneyCentsSchema } from "./common";
+import { IdSchema, IsoDateSchema, IsoInstantSchema, LocalizedTextSchema, MoneyCentsSchema } from "./common";
+import { MediaViewSchema } from "./media";
+import { PetViewSchema, SpeciesSchema, TemperamentSchema } from "./pets";
 import { VaccineTypeSchema } from "./settings";
 
 export const StepStageSchema = z.enum(["RECEIVED", "BATH", "DRY", "GROOM", "FINISH", "READY"]);
@@ -126,3 +128,94 @@ export const StepCorrectionSchema = z
   .strict()
   .refine((b) => b.startedAt !== undefined || b.finishedAt !== undefined || b.performedBy !== undefined, "Send at least one of startedAt, finishedAt, performedBy");
 export type StepCorrection = z.infer<typeof StepCorrectionSchema>;
+
+export const ObservationKindSchema = z.enum(["MATTING", "FLEAS", "TICKS", "SKIN_IRRITATION", "EAR_ISSUE", "NAIL_ISSUE", "LUMP", "OTHER"]);
+export type ObservationKind = z.infer<typeof ObservationKindSchema>;
+export const SeveritySchema = z.enum(["LOW", "MEDIUM", "HIGH"]);
+export type Severity = z.infer<typeof SeveritySchema>;
+
+/** `POST /staff/visits/:id/observations`. `clientRef` is the offline-queue idempotency key; `mediaId` a READY photo of this visit. */
+export const ObservationCreateSchema = z
+  .object({
+    kind: ObservationKindSchema,
+    severity: SeveritySchema,
+    note: z.string().trim().max(500).optional(),
+    mediaId: IdSchema.optional(),
+    clientRef: z.string().uuid(),
+  })
+  .strict();
+export type ObservationCreate = z.infer<typeof ObservationCreateSchema>;
+
+/** `recordedBy.displayName` is the employee profile display name, else "Staff" (never an email). */
+export const ObservationViewSchema = z.object({
+  id: IdSchema,
+  kind: ObservationKindSchema,
+  severity: SeveritySchema,
+  note: z.string().nullable(),
+  mediaId: IdSchema.nullable(),
+  recordedBy: z.object({ id: IdSchema, displayName: z.string() }),
+  createdAt: IsoInstantSchema,
+});
+export type ObservationView = z.infer<typeof ObservationViewSchema>;
+
+/** `PATCH /staff/visits/:id/report`: at least one key; null clears a field. */
+export const ReportPatchSchema = z
+  .object({
+    summaryNote: z.string().trim().max(2000).nullable().optional(),
+    recommendations: z.string().trim().max(2000).nullable().optional(),
+    nextVisitWeeks: z.number().int().min(1).max(52).nullable().optional(),
+  })
+  .strict()
+  .refine(
+    (b) => b.summaryNote !== undefined || b.recommendations !== undefined || b.nextVisitWeeks !== undefined,
+    "Send at least one of summaryNote, recommendations, nextVisitWeeks",
+  );
+export type ReportPatch = z.infer<typeof ReportPatchSchema>;
+
+/** `editableUntil` = publish time + 24 h (null while unpublished: editable without a deadline). */
+export const ReportViewSchema = z.object({
+  summaryNote: z.string().nullable(),
+  recommendations: z.string().nullable(),
+  nextVisitWeeks: z.number().int().nullable(),
+  publishedAt: IsoInstantSchema.nullable(),
+  editableUntil: IsoInstantSchema.nullable(),
+});
+export type ReportView = z.infer<typeof ReportViewSchema>;
+
+/** `GET /staff/visits/:id`: the staff view plus pet (medical notes decrypted), observations, READY visit media, report, services. */
+export const StaffVisitDetailSchema = StaffVisitViewSchema.extend({
+  pet: PetViewSchema,
+  observations: z.array(ObservationViewSchema),
+  media: z.array(MediaViewSchema),
+  report: ReportViewSchema.nullable(),
+  services: z.array(z.object({ serviceId: IdSchema, name: LocalizedTextSchema })),
+});
+export type StaffVisitDetail = z.infer<typeof StaffVisitDetailSchema>;
+
+/** `GET /staff/my-visits?date=`: default today in the location time zone. */
+export const MyVisitsQuerySchema = z.object({ date: IsoDateSchema.optional() }).strict();
+export type MyVisitsQuery = z.infer<typeof MyVisitsQuerySchema>;
+
+/**
+ * One visit of the caller's day. `pet.sizeClass` is the visit's size (check-in, else booking).
+ * `nextAction`/`nextStage`: START of the first PENDING work step, else READY when no work step is
+ * PENDING and the visit is not READY; null when the visit takes no step writes (not RECEIVED/IN_PROGRESS).
+ */
+export const MyVisitSchema = z.object({
+  visit: StaffVisitViewSchema,
+  pet: z.object({
+    id: IdSchema,
+    name: z.string(),
+    species: SpeciesSchema,
+    breed: z.string(),
+    sizeClass: SizeClassSchema,
+    allergies: z.array(z.string()),
+    temperament: z.array(TemperamentSchema),
+    hasMedicalNotes: z.boolean(),
+  }),
+  kennelName: z.string().nullable(),
+  mySegments: z.array(z.object({ id: IdSchema, stage: z.string(), startsAt: IsoInstantSchema, endsAt: IsoInstantSchema })),
+  nextAction: StepWriteSchema.innerType().shape.action.nullable(),
+  nextStage: z.string().nullable(),
+});
+export type MyVisit = z.infer<typeof MyVisitSchema>;

@@ -17,6 +17,7 @@ import { MEDIA_PURGE_EVENT } from "./media-purge.worker.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { RateLimitService } from "../rate-limit/rate-limit.service.js";
 import { TenancyService } from "../tenancy/tenancy.service.js";
+import { isReportEditable } from "../visits/report-lock.js";
 import { MediaAccess, type MediaActor } from "./media-access.js";
 import { assertMediaAttachable } from "./media-attach.js";
 import { hasGpsTags, sniffImageType } from "./media-check.js";
@@ -28,8 +29,6 @@ const CUSTOMER_KINDS: readonly MediaKind[] = ["PET_PHOTO", "VACCINE_CARD"];
 /** Uploads per staff user per hour, per customer per day (spec security-quality). */
 const STAFF_LIMIT = { limit: 60, windowSec: 3600 };
 const CUSTOMER_LIMIT = { limit: 20, windowSec: 86_400 };
-/** Visit media stay deletable for 24 h after the report is published (same window as report edits). */
-export const MEDIA_DELETE_WINDOW_MS = 24 * 3600_000;
 const VISIT_KINDS: readonly MediaKind[] = ["BEFORE", "AFTER", "STEP"];
 /** `complete` holds the row lock while it copies and reads the object (≤ 10 MiB). */
 const COMPLETE_TX_TIMEOUT_MS = 60_000;
@@ -246,10 +245,10 @@ export class MediaService {
       const visit = visits[0];
       const media = locked[0];
       if (!visit || !media) throw notFound(); // deleted concurrently
-      // Same lock as report edits: open before publish and for 24 h after it, whatever the visit status.
-      const published = visit.report_published_at;
-      const open = published === null || Date.now() - published.getTime() < MEDIA_DELETE_WINDOW_MS;
-      if (!open) throw new ConflictException({ code: "REPORT_LOCKED", message: "The report is locked; its photos can no longer be deleted" });
+      // The report-edit lock (shared helper): open before publish and for 24 h after it, whatever the visit status.
+      if (!isReportEditable(visit.report_published_at, new Date())) {
+        throw new ConflictException({ code: "REPORT_LOCKED", message: "The report is locked; its photos can no longer be deleted" });
+      }
 
       await tx.visitObservation.updateMany({ where: { organizationId, mediaId }, data: { mediaId: null } });
       await tx.media.delete({ where: { id: mediaId } });
