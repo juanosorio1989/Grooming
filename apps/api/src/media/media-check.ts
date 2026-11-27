@@ -70,8 +70,9 @@ function containerExif(file: Buffer): Buffer | null {
   return null;
 }
 
-// "Exif" starts the EXIF block in JPEG/WebP (`Exif\0\0`) and names the EXIF item in HEIC.
-const EXIF_MARKER = Buffer.from("Exif", "latin1");
+// `Exif\0` starts the EXIF block in JPEG/WebP (`Exif\0\0`) and is the NUL-ended item type in a HEIC
+// `infe` box. The NUL keeps XMP text such as `exif:ExifVersion` from counting as EXIF.
+const EXIF_MARKER = Buffer.from("Exif\0", "latin1");
 
 /**
  * True when the file still carries location metadata: any tag in an EXIF GPS
@@ -79,7 +80,7 @@ const EXIF_MARKER = Buffer.from("Exif", "latin1");
  * XMP packet. Pass the whole file: WebP and HEIC may store metadata after the
  * image data.
  *
- * Fails closed: when the file has EXIF (an `Exif` marker, or a PNG/WebP EXIF
+ * Fails closed: when the file has EXIF (an `Exif\0` marker, or a PNG/WebP EXIF
  * chunk) that exifr cannot read (it throws, reports parse errors, or finds
  * nothing), the answer is true, so an unreadable block that might hold GPS is
  * rejected. Files with no EXIF at all are false; the type check runs first and

@@ -121,63 +121,74 @@ export class MediaService {
   }
 
   /**
-   * Uploader only, and `assertMedia` must still allow it (else 404). The row
-   * is locked (`FOR UPDATE`) for the whole check, so concurrent completes run
-   * one after the other: the second sees READY (or no row) and never deletes a
-   * READY object.
+   * Uploader only, and `assertMedia` must still allow it (else 404). Both
+   * checks run before the transaction on an unlocked read, so the transaction
+   * never waits for a second pool connection. Inside it the row is locked
+   * (`FOR UPDATE`) and re-read, so concurrent completes run one after the
+   * other: the second sees READY (or no row) and never deletes a READY object.
    *
    * Steps: the staging object exists (else 400 "upload not found", row stays
-   * PENDING so the client may PUT again) → server-side copy to the final key →
-   * on the copy: size ≤ max and equal to the declared size; magic bytes equal
-   * the declared type; no GPS tags. A failed check deletes both objects and
-   * the row and answers 400 MEDIA_INVALID with detail `size`, `type` or `gps`.
-   * Success marks the row READY and drops the staging object. Bytes PUT to the
-   * staging key after the copy never reach the final key. Already READY →
-   * unchanged.
+   * PENDING so the client may PUT again); its size ≤ max and equal to the
+   * declared size (else `size`, before any copy) → server-side copy to the
+   * final key → on the copy: size again (the staging object may have been
+   * replaced), magic bytes equal the declared type, no GPS tags. A failed
+   * check deletes the objects and the row and answers 400 MEDIA_INVALID with
+   * detail `size`, `type` or `gps`. Success marks the row READY with the
+   * verified size and drops the staging object. Bytes PUT to the staging key
+   * after the copy never reach the final key. Already READY → unchanged.
    */
   async complete(actor: MediaActor, mediaId: string): Promise<MediaView> {
     const organizationId = await this.tenancy.getOrgId();
+    const row = await this.prisma.media.findFirst({ where: { id: mediaId, organizationId } });
+    if (!row || row.uploadedByType !== actor.type || row.uploadedById !== actor.sub) throw notFound();
+    await this.access.assertMedia(actor, { kind: row.kind, petId: row.petId, visitId: row.visitId }, "complete");
+    if (row.status === "READY") return view(row);
+
+    const staging = mediaStagingKey(organizationId, row.id);
     const outcome = await this.prisma.$transaction(
       async (tx): Promise<{ ok: MediaView } | { fail: string }> => {
-        const locked = await tx.$queryRaw<{ id: string }[]>`
-          SELECT id FROM media WHERE id = ${mediaId}::uuid AND organization_id = ${organizationId}::uuid FOR UPDATE`;
-        if (locked.length === 0) throw notFound();
-        const row = await tx.media.findUniqueOrThrow({ where: { id: mediaId } });
-        if (row.uploadedByType !== actor.type || row.uploadedById !== actor.sub) throw notFound();
-        await this.access.assertMedia(actor, { kind: row.kind, petId: row.petId, visitId: row.visitId }, "complete");
-        if (row.status === "READY") return { ok: view(row) };
+        // Only `tx` below: no other pool connection while the lock is held.
+        const locked = await tx.$queryRaw<{ status: string }[]>`
+          SELECT status::text AS status FROM media WHERE id = ${row.id}::uuid FOR UPDATE`;
+        const now = locked[0];
+        if (!now) throw notFound(); // a concurrent complete rejected and deleted it
+        if (now.status === "READY") return { ok: view(await tx.media.findUniqueOrThrow({ where: { id: row.id } })) };
 
-        const staging = mediaStagingKey(organizationId, row.id);
-        if (!(await this.storage.head(staging))) return { fail: "upload not found" };
-        await this.storage.copy(staging, row.objectKey);
-        const reason = await this.verify(row);
-        if (reason) {
+        const head = await this.storage.head(staging);
+        if (!head) return { fail: "upload not found" };
+        let result: { bytes: number } | { reason: "size" | "type" | "gps" };
+        if (head.bytes > MEDIA_MAX_BYTES || head.bytes !== row.bytes) {
+          result = { reason: "size" };
+        } else {
+          await this.storage.copy(staging, row.objectKey);
+          result = await this.verify(row);
+        }
+        if ("reason" in result) {
           await this.storage.deleteMany([row.objectKey, staging]);
           await tx.media.delete({ where: { id: row.id } });
-          return { fail: reason };
+          return { fail: result.reason };
         }
-        const stored = await this.storage.head(row.objectKey);
-        const done = await tx.media.update({ where: { id: row.id }, data: { status: "READY", bytes: stored!.bytes } });
+        const done = await tx.media.update({ where: { id: row.id }, data: { status: "READY", bytes: result.bytes } });
         return { ok: view(done) };
       },
       // Reads up to 10 MiB from S3 while the row is locked.
       { timeout: COMPLETE_TX_TIMEOUT_MS, maxWait: COMPLETE_TX_TIMEOUT_MS },
     );
     if ("fail" in outcome) throw invalid(outcome.fail);
-    // Best effort after commit: a leftover staging object is harmless (stale cleanup, Task 4).
-    await this.storage.deleteMany([mediaStagingKey(organizationId, mediaId)]).catch(() => undefined);
+    // Best effort after commit: a leftover staging object is never served (Plan 09 `uploads/` lifecycle rule).
+    await this.storage.deleteMany([staging]).catch(() => undefined);
     return outcome.ok;
   }
 
-  /** Checks the copied (final) object: the first failed check (`size`, `type`, `gps`), or null when acceptable. */
-  private async verify(row: Media): Promise<"size" | "type" | "gps" | null> {
+  /** Checks the copied (final) object: the verified size, or the first failed check (`size`, `type`, `gps`). */
+  private async verify(row: Media): Promise<{ bytes: number } | { reason: "size" | "type" | "gps" }> {
     const head = await this.storage.head(row.objectKey);
-    if (!head || head.bytes > MEDIA_MAX_BYTES || head.bytes !== row.bytes) return "size";
+    if (!head || head.bytes > MEDIA_MAX_BYTES || head.bytes !== row.bytes) return { reason: "size" };
     // The whole object (at most 10 MiB, checked above): WebP and HEIC may keep EXIF after the image data.
     const file = await this.storage.readStart(row.objectKey, head.bytes);
-    if (sniffImageType(file) !== row.contentType) return "type";
-    if (await hasGpsTags(file)) return "gps";
-    return null;
+    if (sniffImageType(file) !== row.contentType) return { reason: "type" };
+    if (await hasGpsTags(file)) return { reason: "gps" };
+    return { bytes: head.bytes };
   }
 
   /**

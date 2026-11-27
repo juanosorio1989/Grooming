@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import request from "supertest";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MediaService } from "../../../src/media/media.service.js";
 import { StorageService, mediaObjectKey, mediaStagingKey } from "../../../src/media/storage.service.js";
 import { createIntegrationApp, resetState } from "../app.js";
+import { testDatabaseUrl } from "../setup.js";
 import { createPetVisit, createStaff, seedFixture, type Fixture } from "../helpers.js";
 import { customerToken, staffToken } from "../tokens.js";
 
@@ -189,7 +190,10 @@ describe("media uploads (real S3)", () => {
     // Simulates a store that does not enforce the signed Content-Length: the server writes a bigger object.
     const other = await storage.presignPut(staging, "image/jpeg", JPG.length + 10);
     expect((await fetch(other.url, { method: "PUT", headers: other.headers, body: new Uint8Array(Buffer.concat([JPG, Buffer.alloc(10)])) })).status).toBe(200);
+    const copy = vi.spyOn(storage, "copy");
     const done = await complete(customer, id);
+    expect(copy).not.toHaveBeenCalled(); // rejected on the staging HEAD, before any copy
+    copy.mockRestore();
     expect(done.body).toMatchObject({ status: 400, code: "MEDIA_INVALID", detail: "size" });
     expect(await ctx.prisma.media.count()).toBe(0);
     expect(await storage.head(key)).toBeNull();
@@ -313,6 +317,29 @@ describe("media uploads (real S3)", () => {
     expect(racing.map((r) => r.status).sort()).toEqual([400, 404]);
     expect(await storage.head(mediaObjectKey(f.orgId, f.petId, bad.body.media.id))).toBeNull();
     await storage.deleteMany([mediaObjectKey(f.orgId, f.petId, id)]);
+  });
+
+  it("concurrent completes do not exhaust a small connection pool (no 500)", async () => {
+    const base = testDatabaseUrl();
+    const small = await createIntegrationApp({
+      env: { DATABASE_URL: `${base}${base.includes("?") ? "&" : "?"}connection_limit=2&pool_timeout=5` },
+    });
+    try {
+      const ids: string[] = [];
+      for (let i = 0; i < 6; i++) {
+        const res = await create(customer, petPhoto(JPG));
+        await put(res, JPG);
+        ids.push(res.body.media.id as string);
+      }
+      const server = small.app.getHttpServer();
+      const done = await Promise.all(
+        ids.map((id) => request(server).post(`/v1/media/${id}/complete`).set("Authorization", `Bearer ${customer}`).send()),
+      );
+      expect(done.map((r) => r.status)).toEqual(ids.map(() => 200));
+      await storage.deleteMany(ids.map((id) => mediaObjectKey(f.orgId, f.petId, id)));
+    } finally {
+      await small.close();
+    }
   });
 
   it("EMPLOYEE visit scope: a segment yesterday allows STEP create, complete and url; PET_PHOTO outside the pet scope → 404", async () => {

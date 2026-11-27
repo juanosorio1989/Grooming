@@ -97,8 +97,17 @@ describe("hasGpsTags", () => {
     });
 
     it("true for a HEIC that names an Exif item exifr cannot find", async () => {
-      const meta = Buffer.concat([Buffer.from([0, 0, 0, 40]), Buffer.from("meta", "latin1"), Buffer.alloc(4), Buffer.from([0, 0, 0, 0xff]), Buffer.from("iinfExif", "latin1"), Buffer.alloc(20, 0xee)]);
+      // An `infe` entry: item id, protection index, then the item type `Exif` and a NUL-terminated name.
+      const meta = Buffer.concat([Buffer.from([0, 0, 0, 40]), Buffer.from("meta", "latin1"), Buffer.alloc(4), Buffer.from([0, 0, 0, 0xff]), Buffer.from("iinfExif\0", "latin1"), Buffer.alloc(20, 0xee)]);
       expect(await hasGpsTags(Buffer.concat([ftyp, meta]))).toBe(true);
+    });
+
+    it("false for a JPEG whose XMP mentions exif:ExifVersion but has no EXIF block", async () => {
+      const jpg = fixture("photo.jpg");
+      const xmp = Buffer.from('<x:xmpmeta><rdf:Description exif:ExifVersion="0232"/></x:xmpmeta>', "latin1");
+      const withXmp = Buffer.concat([jpg.subarray(0, jpg.length - 2), xmp, jpg.subarray(jpg.length - 2)]);
+      expect(sniffImageType(withXmp)).toBe("image/jpeg");
+      expect(await hasGpsTags(withXmp)).toBe(false);
     });
 
     it("false for a HEIC with no EXIF marker at all", async () => {

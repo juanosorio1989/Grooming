@@ -225,12 +225,14 @@ conclusions), because this branch writes production data and deletes files.
     presignGet(key: string): Promise<{ url: string; expiresAt: Date }>   // 600 s
     head(key: string): Promise<{ bytes: number; contentType: string | undefined } | null>   // null on 404
     readStart(key: string, n?: number): Promise<Buffer>   // Range GET of the first n (default 131072) bytes
+    copy(fromKey: string, toKey: string): Promise<void>   // server-side CopyObject (staging → final key)
     deleteMany(keys: string[]): Promise<void>   // DeleteObjects in batches of 1000; missing keys are fine
   }
-  export function mediaObjectKey(orgId: string, petId: string, mediaId: string): string
+  export function mediaObjectKey(orgId: string, petId: string, mediaId: string): string   // final key, only presigned GETs
+  export function mediaStagingKey(orgId: string, mediaId: string): string   // uploads/{orgId}/{mediaId}, the only key with a presigned PUT
   // media-check.ts — pure
   export function sniffImageType(head: Buffer): "image/jpeg" | "image/png" | "image/webp" | "image/heic" | null  // magic bytes; HEIC = ftyp brand heic/heix/mif1
-  export async function hasGpsTags(head: Buffer): Promise<boolean>   // exifr.gps; parse errors → false
+  export async function hasGpsTags(file: Buffer): Promise<boolean>   // EXIF GPS IFD or XMP GPS; fails closed: EXIF present (`Exif\0` marker or PNG/WebP EXIF chunk) but unreadable → true
   // media-access.ts
   export type MediaActor = { type: "CUSTOMER"; sub: string } | { type: "STAFF"; sub: string; role: StaffRole };
   @Injectable() export class MediaAccess {
@@ -252,7 +254,7 @@ conclusions), because this branch writes production data and deletes files.
   }
   ```
 - Routes: `POST /media/uploads` (customer: `PET_PHOTO`/`VACCINE_CARD` of own pets, else 403; any staff role: any kind) → `201`; replay of the same `clientRef` by the same uploader → `200` with the same media (fresh PUT URL if still `PENDING`). `POST /media/:id/complete` (uploader only, else 404) → `200 MediaView`; already `READY` → `200` unchanged. `GET /media/:id/url` (anyone `assertMedia(…, "read")` allows; `PENDING` → 404) → `200 MediaUrl`.
-- `complete` order: `head` (missing → `400 MEDIA_INVALID` "upload not found", row stays `PENDING`) → bytes ≤ max and equal to the declared bytes → `readStart` → `sniffImageType` equals the declared type → `hasGpsTags` false. Any failure after the object exists: `deleteMany([key])`, delete the row, `400 MEDIA_INVALID` with `detail` naming the reason (`size`, `type`, `gps`). Success: `status READY`, `bytes`.
+- `complete` order (review fix rounds 1–2; see `docs/api/media.md`): uploader check and `assertMedia(…, "complete")` on an unlocked read, before the transaction (already `READY` → `200` unchanged) → transaction: `SELECT … FOR UPDATE` on the row and re-read its status (gone → 404, `READY` → unchanged) → `head(staging)` (missing → `400 MEDIA_INVALID` "upload not found", row stays `PENDING`) → staging bytes ≤ max and equal to the declared bytes (before any copy) → `copy(staging, final)` → on the final object: `head` size again → `readStart` → `sniffImageType` equals the declared type → `hasGpsTags` false. Any failure after the object exists: `deleteMany([final, staging])`, delete the row, `400 MEDIA_INVALID` with `detail` naming the reason (`size`, `type`, `gps`). Success: `status READY`, verified `bytes`; the staging object is dropped after commit (best effort).
 - Rate limits on `createUpload` (new rows only, not replays): key `media:staff:{sub}` 60 per 3600 s; `media:customer:{sub}` 20 per 86400 s → `429 RATE_LIMITED`.
 
 - [x] **Step 1: Write the failing tests**

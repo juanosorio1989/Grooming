@@ -59,27 +59,31 @@ before marking Received); `AFTER` and `STEP` in `RECEIVED`, `IN_PROGRESS`, `READ
 
 ## `complete` checks
 
-The media row is locked (`SELECT … FOR UPDATE`) for the whole check, so concurrent completes run
-one after the other: the second sees `READY` (`200`, unchanged) or, after a rejection, no row
-(`404`); none deletes a `READY` object. In order:
+The uploader check and `assertMedia` run first, on an unlocked read (already `READY` → `200`
+unchanged). Then one transaction locks the media row (`SELECT … FOR UPDATE`) and re-reads its
+status, so concurrent completes run one after the other: the second sees `READY` (`200`,
+unchanged) or, after a rejection, no row (`404`); none deletes a `READY` object. The transaction
+uses only its own connection, so concurrent completes cannot exhaust the pool. In order:
 
 1. The staging object exists, else `400 MEDIA_INVALID` detail `upload not found`; the row stays
    `PENDING` so the client may PUT again (the purge worker drops `PENDING` rows and both keys after
    24 h, Task 4).
-2. Server-side copy staging → final key. Checks 3–5 read the final object only.
-3. Size ≤ 10 MiB and equal to the declared `bytes`, else detail `size`.
-4. Magic bytes match the declared type (JPEG `FF D8 FF`, PNG signature, WebP `RIFF…WEBP`, HEIC
+2. Staging size ≤ 10 MiB and equal to the declared `bytes`, else detail `size` (nothing is copied).
+3. Server-side copy staging → final key. Checks 4–6 read the final object only.
+4. Final size ≤ 10 MiB and equal to the declared `bytes` (the staging object may have been
+   replaced between 1 and 3), else detail `size`.
+5. Magic bytes match the declared type (JPEG `FF D8 FF`, PNG signature, WebP `RIFF…WEBP`, HEIC
    `ftyp` brand `heic`/`heix`/`mif1`), else detail `type`.
-5. No location metadata: no tag in an EXIF GPS IFD (JPEG, HEIC, PNG `eXIf`, WebP `EXIF`) and no
+6. No location metadata: no tag in an EXIF GPS IFD (JPEG, HEIC, PNG `eXIf`, WebP `EXIF`) and no
    `GPSLatitude`/`GPSLongitude` in an XMP packet, else detail `gps`. Fails closed: EXIF that exifr
-   cannot read (it throws, reports parse errors or finds nothing although an `Exif` marker or an
-   EXIF chunk is present) counts as GPS. Clients strip EXIF before upload; this is the server-side
-   re-check.
+   cannot read (it throws, reports parse errors or finds nothing although an `Exif\0` marker or an
+   EXIF chunk is present) counts as GPS. XMP text such as `exif:ExifVersion` is not a marker.
+   Clients strip EXIF before upload; this is the server-side re-check.
 
-A failed check 3–5 deletes both objects and the row. Success marks the row `READY` with the
-verified size, then drops the staging object (best effort; a leftover is harmless). The whole
-object is read for checks 4–5 (at most 10 MiB) because WebP and HEIC may store metadata after the
-image data. Already `READY` → `200` unchanged.
+A failed check 2–6 deletes both objects and the row. Success marks the row `READY` with the
+verified size, then drops the staging object (best effort; a leftover is never served). The whole
+object is read for checks 5–6 (at most 10 MiB) because WebP and HEIC may store metadata after the
+image data.
 
 ## Idempotency (`clientRef`)
 
