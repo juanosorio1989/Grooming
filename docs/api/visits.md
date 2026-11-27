@@ -431,6 +431,10 @@ when another app instance holds it the run returns zeros. Inside, each visit
 gets its own transaction (lock the `pet_visit` row `FOR UPDATE` → writes →
 outbox → commit → realtime publish), so one failing visit is logged and the run
 goes on.
+The lock transaction times out after 120 s, and Prisma then rolls it back and
+releases the lock. So a run stops starting new visits 15 s before that
+(`WORKER_DEADLINE_MARGIN_MS`), logs a warning and returns its partial counts.
+The next tick picks up the rest, and the lock really is held for the whole run.
 
 **ETA worker** (`ETA_WORKER_INTERVAL_MS`, lock `eta-worker`): every
 organization's RECEIVED/IN_PROGRESS visits. Per visit: recheck the status,

@@ -4,7 +4,7 @@ import { pgSqlState } from "../common/pg-error.js";
 import { ENV, type Env } from "../config/env.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { RealtimeService } from "../realtime/realtime.service.js";
-import { WORKER_RUN_TIMEOUT_MS } from "./eta.worker.js";
+import { WORKER_DEADLINE_MARGIN_MS, WORKER_RUN_TIMEOUT_MS } from "./eta.worker.js";
 import { visitEnvelope } from "./visit-events.js";
 
 /** A READY pet's kennel is kept booked until at least now + this many minutes. */
@@ -63,7 +63,7 @@ export class KennelOverstayWorker implements OnApplicationBootstrap, OnApplicati
       async (lockTx) => {
         const rows = await lockTx.$queryRaw<{ locked: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtext('kennel-overstay')) AS locked`;
         if (rows[0]?.locked !== true) return { extended: 0, conflicts: 0 };
-        return this.work(now);
+        return this.work(now, Date.now() + WORKER_RUN_TIMEOUT_MS - WORKER_DEADLINE_MARGIN_MS);
       },
       { timeout: WORKER_RUN_TIMEOUT_MS },
     );
@@ -83,7 +83,8 @@ export class KennelOverstayWorker implements OnApplicationBootstrap, OnApplicati
     }
   }
 
-  private async work(now: Date): Promise<KennelOverstayRun> {
+  /** `deadline` (epoch ms): past it, no further visit is started and the partial counts are returned. */
+  private async work(now: Date, deadline: number): Promise<KennelOverstayRun> {
     const out: KennelOverstayRun = { extended: 0, conflicts: 0 };
     const until = new Date(now.getTime() + KENNEL_OVERSTAY_EXTEND_MIN * MINUTE);
     const visits = await this.prisma.petVisit.findMany({
@@ -92,6 +93,10 @@ export class KennelOverstayWorker implements OnApplicationBootstrap, OnApplicati
       select: { id: true, organizationId: true },
     });
     for (const v of visits) {
+      if (Date.now() > deadline) {
+        this.logger.warn(`Kennel overstay run: deadline reached; the next run picks up the remaining visits`);
+        break;
+      }
       let outcome: Outcome;
       try {
         outcome = await this.extend(v.id, v.organizationId, until);

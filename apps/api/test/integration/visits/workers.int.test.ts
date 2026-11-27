@@ -133,8 +133,8 @@ describe("ETA worker and kennel overstay worker", () => {
   }
 
   /** A checked-in drop-off pet on kennel 1, marked READY, its kennel ending at `now` + `endsInMin`. */
-  async function readyInKennel(endsInMin: number, status: "READY" | "PICKED_UP" = "READY"): Promise<string> {
-    const { visitIds } = await checkedIn([{ petId: f.petId, kennel: f.kennel1 }], { mode: "DROP_OFF" });
+  async function readyInKennel(endsInMin: number, status: "READY" | "PICKED_UP" = "READY", startAt = anchor): Promise<string> {
+    const { visitIds } = await checkedIn([{ petId: f.petId, kennel: f.kennel1 }], { mode: "DROP_OFF", startAt });
     const visitId = visitIds[0]!;
     await ctx.prisma.petVisit.update({ where: { id: visitId }, data: { status } });
     await ctx.prisma.appointmentSegment.updateMany({
@@ -262,6 +262,32 @@ describe("ETA worker and kennel overstay worker", () => {
       const results = await Promise.all([worker.runOnce(new Date(now)), worker.runOnce(new Date(now))]);
       expect(results).toContainEqual({ extended: 1, conflicts: 0 });
       expect(results).toContainEqual({ extended: 0, conflicts: 0 });
+    });
+  });
+
+  describe("run deadline", () => {
+    it("past the deadline neither worker starts a visit: zeros, no throw, nothing written, a warning logged", async () => {
+      const etaVisit = await bathOverrun();
+      const etaBefore = await visitRow(etaVisit);
+      // Three hours later than the ETA pet, so the two never share staff time.
+      const kennelVisit = await readyInKennel(5, "READY", anchor + 3 * HOUR);
+      const eta = ctx.app.get(EtaWorker);
+      const kennel = ctx.app.get(KennelOverstayWorker);
+      const etaWarn = vi.spyOn(eta["logger"], "warn").mockImplementation(() => undefined);
+      const kennelWarn = vi.spyOn(kennel["logger"], "warn").mockImplementation(() => undefined);
+      const past = Date.now() - 1;
+      published = [];
+
+      await expect(eta["work"](new Date(now), past)).resolves.toEqual({ visits: 0, published: 0, notices: 0 });
+      await expect(kennel["work"](new Date(now), past)).resolves.toEqual({ extended: 0, conflicts: 0 });
+
+      expect(etaWarn).toHaveBeenCalledTimes(1);
+      expect(kennelWarn).toHaveBeenCalledTimes(1);
+      const etaAfter = await visitRow(etaVisit);
+      expect(etaAfter.etaAt).toEqual(etaBefore.etaAt);
+      expect(etaAfter.etaNotifiedAt).toEqual(etaBefore.etaNotifiedAt);
+      expect((await kennelSeg(kennelVisit)).endsAt.getTime()).toBe(now + 5 * MIN);
+      expect(published).toHaveLength(0);
     });
   });
 

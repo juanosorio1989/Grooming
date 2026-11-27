@@ -10,6 +10,12 @@ import { storeEta } from "./visit-view.js";
 
 /** How long one run may hold its advisory-lock transaction open. */
 export const WORKER_RUN_TIMEOUT_MS = 120_000;
+/**
+ * A run stops taking new visits this long before its lock transaction times out
+ * (Prisma would roll it back and release the advisory lock while work went on);
+ * the next tick picks up the rest.
+ */
+export const WORKER_DEADLINE_MARGIN_MS = 15_000;
 
 export interface EtaRun {
   visits: number;
@@ -64,7 +70,7 @@ export class EtaWorker implements OnApplicationBootstrap, OnApplicationShutdown 
       async (lockTx) => {
         const rows = await lockTx.$queryRaw<{ locked: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtext('eta-worker')) AS locked`;
         if (rows[0]?.locked !== true) return { ...ZERO };
-        return this.work(now);
+        return this.work(now, Date.now() + WORKER_RUN_TIMEOUT_MS - WORKER_DEADLINE_MARGIN_MS);
       },
       { timeout: WORKER_RUN_TIMEOUT_MS },
     );
@@ -84,7 +90,8 @@ export class EtaWorker implements OnApplicationBootstrap, OnApplicationShutdown 
     }
   }
 
-  private async work(now: Date): Promise<EtaRun> {
+  /** `deadline` (epoch ms): past it, no further visit is started and the partial counts are returned. */
+  private async work(now: Date, deadline: number): Promise<EtaRun> {
     const out = { ...ZERO };
     const visits = await this.prisma.petVisit.findMany({
       where: { status: { in: ["RECEIVED", "IN_PROGRESS"] } },
@@ -93,6 +100,10 @@ export class EtaWorker implements OnApplicationBootstrap, OnApplicationShutdown 
     });
     const thresholds = new Map<string, number | null>();
     for (const v of visits) {
+      if (Date.now() > deadline) {
+        this.logger.warn(`ETA run: deadline reached; the next run picks up the remaining visits`);
+        break;
+      }
       if (!thresholds.has(v.organizationId)) thresholds.set(v.organizationId, await this.threshold(v.organizationId));
       const thresholdMin = thresholds.get(v.organizationId);
       if (thresholdMin === null || thresholdMin === undefined) continue;
