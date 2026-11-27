@@ -1,0 +1,59 @@
+import { Subject } from "rxjs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { VisitEvent } from "@grooming/contracts";
+import type { VisitEnvelope } from "./channels.js";
+import { SSE_HEARTBEAT_MS, toSse } from "./sse.js";
+
+const ID_A = "11111111-1111-4111-8111-111111111111";
+const ID_V = "22222222-2222-4222-8222-222222222222";
+
+function env(type: VisitEvent["type"], staffId: string): VisitEnvelope {
+  return {
+    orgId: "o1",
+    locationId: "l1",
+    date: "2026-11-27",
+    staffIds: [staffId],
+    event: {
+      type,
+      appointmentId: ID_A,
+      visitId: ID_V,
+      step: "BATH",
+      stepStatus: "IN_PROGRESS",
+      status: "IN_PROGRESS",
+      eta: null,
+      at: "2026-11-27T10:00:00.000Z",
+    },
+  };
+}
+
+describe("toSse", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("filters envelopes and sends only the wire event", () => {
+    const src = new Subject<VisitEnvelope>();
+    const out: unknown[] = [];
+    const sub = toSse(src, (e) => e.staffIds.includes("s1")).subscribe((m) => out.push(m));
+    src.next(env("visit", "s1"));
+    src.next(env("segment", "s2"));
+    expect(out).toHaveLength(1);
+    const msg = out[0] as { type: string; data: Record<string, unknown> };
+    expect(msg.type).toBe("visit");
+    expect(msg.data).not.toHaveProperty("orgId");
+    expect(msg.data).not.toHaveProperty("staffIds");
+    expect(msg.data.appointmentId).toBe(ID_A);
+    sub.unsubscribe();
+  });
+
+  it("emits a ping heartbeat every heartbeat interval", () => {
+    expect(SSE_HEARTBEAT_MS).toBe(25_000);
+    const src = new Subject<VisitEnvelope>();
+    const out: Array<{ type: string; data: unknown }> = [];
+    const sub = toSse(src).subscribe((m) => out.push(m as { type: string; data: unknown }));
+    vi.advanceTimersByTime(24_999);
+    expect(out).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    expect(out).toEqual([{ type: "ping", data: {} }]);
+    sub.unsubscribe();
+  });
+});

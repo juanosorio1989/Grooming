@@ -15,11 +15,12 @@ import { MailModule } from "./mail/mail.module.js";
 import { MediaModule } from "./media/media.module.js";
 import { PrismaModule } from "./prisma/prisma.module.js";
 import { RateLimitModule } from "./rate-limit/rate-limit.module.js";
+import { RealtimeModule } from "./realtime/realtime.module.js";
 import { RedisModule } from "./redis/redis.module.js";
 import { ResourcesModule } from "./resources/resources.module.js";
 import { StaffModule } from "./staff/staff.module.js";
 import { SettingsModule } from "./settings/settings.module.js";
 import { TenancyModule } from "./tenancy/tenancy.module.js";
 
-@Module({ imports: [ConfigModule, PrismaModule, RedisModule, RateLimitModule, TenancyModule, LocationModule, AuditModule, MailModule, AuthModule, HealthModule, SettingsModule, ResourcesModule, CatalogModule, StaffModule, CustomersModule, PetsModule, PublicModule, BookingModule, AvailabilityModule, BookingApiModule, MediaModule] })
+@Module({ imports: [ConfigModule, PrismaModule, RedisModule, RateLimitModule, TenancyModule, LocationModule, AuditModule, MailModule, AuthModule, HealthModule, SettingsModule, ResourcesModule, CatalogModule, StaffModule, CustomersModule, PetsModule, PublicModule, BookingModule, AvailabilityModule, BookingApiModule, MediaModule, RealtimeModule] })
 export class AppModule {}
