@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CheckInResultSchema, CheckInSchema, StaffVisitViewSchema } from "./visits";
+import { CheckInResultSchema, CheckInSchema, StaffVisitViewSchema, StepCorrectionSchema, StepWriteSchema } from "./visits";
 
 const V1 = "0194b2a0-0000-7000-8000-000000000001";
 const V2 = "0194b2a0-0000-7000-8000-000000000002";
@@ -58,5 +58,45 @@ describe("CheckInResultSchema", () => {
     expect(StaffVisitViewSchema.parse(visit)).toEqual(visit);
     const result = { appointmentStatus: "IN_SHOP", pets: [{ visit, sizeClassChanged: false, requote: null, vaccines: { ok: true, missing: [], expired: [], unverified: [] } }] };
     expect(CheckInResultSchema.parse(result)).toEqual(result);
+  });
+});
+
+const REF = "0194b2a0-0000-4000-8000-0000000000aa";
+
+describe("StepWriteSchema", () => {
+  it("accepts START/SKIP with a stage and READY without one", () => {
+    expect(StepWriteSchema.parse({ action: "START", stage: "BATH", clientRef: REF })).toEqual({ action: "START", stage: "BATH", clientRef: REF });
+    expect(StepWriteSchema.parse({ action: "SKIP", stage: "GROOM", reason: " owner in a hurry ", clientRef: REF }).reason).toBe("owner in a hurry");
+    expect(StepWriteSchema.parse({ action: "READY", clientRef: REF, performedBy: V1, occurredAt: "2026-11-27T15:00:00.000Z" }).action).toBe("READY");
+  });
+
+  it("rejects START/SKIP without a stage, READY with one, SKIP without (or with a blank) reason", () => {
+    expect(StepWriteSchema.safeParse({ action: "START", clientRef: REF }).success).toBe(false);
+    expect(StepWriteSchema.safeParse({ action: "SKIP", reason: "x", clientRef: REF }).success).toBe(false);
+    expect(StepWriteSchema.safeParse({ action: "READY", stage: "BATH", clientRef: REF }).success).toBe(false);
+    expect(StepWriteSchema.safeParse({ action: "SKIP", stage: "BATH", clientRef: REF }).success).toBe(false);
+    expect(StepWriteSchema.safeParse({ action: "SKIP", stage: "BATH", reason: "  ", clientRef: REF }).success).toBe(false);
+  });
+
+  it("rejects stages RECEIVED/READY, a missing or non-uuid clientRef, unknown keys and a 201-char reason", () => {
+    expect(StepWriteSchema.safeParse({ action: "START", stage: "RECEIVED", clientRef: REF }).success).toBe(false);
+    expect(StepWriteSchema.safeParse({ action: "START", stage: "READY", clientRef: REF }).success).toBe(false);
+    expect(StepWriteSchema.safeParse({ action: "START", stage: "BATH" }).success).toBe(false);
+    expect(StepWriteSchema.safeParse({ action: "START", stage: "BATH", clientRef: "abc" }).success).toBe(false);
+    expect(StepWriteSchema.safeParse({ action: "START", stage: "BATH", clientRef: REF, extra: 1 }).success).toBe(false);
+    expect(StepWriteSchema.safeParse({ action: "SKIP", stage: "BATH", clientRef: REF, reason: "x".repeat(201) }).success).toBe(false);
+  });
+});
+
+describe("StepCorrectionSchema", () => {
+  it("accepts any one key, including null times", () => {
+    expect(StepCorrectionSchema.parse({ startedAt: "2026-11-27T15:00:00.000Z" })).toEqual({ startedAt: "2026-11-27T15:00:00.000Z" });
+    expect(StepCorrectionSchema.parse({ finishedAt: null })).toEqual({ finishedAt: null });
+    expect(StepCorrectionSchema.parse({ performedBy: V1 })).toEqual({ performedBy: V1 });
+  });
+
+  it("rejects an empty body and unknown keys", () => {
+    expect(StepCorrectionSchema.safeParse({}).success).toBe(false);
+    expect(StepCorrectionSchema.safeParse({ startedAt: null, extra: 1 }).success).toBe(false);
   });
 });

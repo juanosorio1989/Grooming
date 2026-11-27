@@ -2,8 +2,9 @@
 
 Staff visit routes live in `apps/api/src/visits/`. All paths are under `/v1`.
 Every write follows the visit write order: validate outside the transaction →
-lock the appointment row, then its visits in id order (`FOR UPDATE`) → writes →
-outbox → commit → realtime publish (never inside the transaction).
+lock the appointment row, then its visits in id order (`FOR UPDATE`; step writes
+lock only the one visit row) → writes → outbox → commit → realtime publish
+(never inside the transaction).
 
 ## Check-in
 
@@ -72,6 +73,88 @@ commit one realtime `visit` event per pet (`step: RECEIVED`, `stepStatus: DONE`,
 
 Result: `appointmentStatus` and, per pet in body order, `visit`
 (`StaffVisitView`), `sizeClassChanged`, `requote` (or null) and `vaccines`.
+
+## Steps
+
+`POST /staff/visits/:id/steps` (all staff roles; EMPLOYEE only on a visit with
+a segment of theirs that is not `CANCELLED`/`NO_SHOW`, else 404) →
+`200 StaffVisitView`.
+
+Body (`StepWriteSchema`, strict): `action` (`START`, `SKIP`, `READY`),
+`stage` (`BATH`, `DRY`, `GROOM`, `FINISH`; required for START/SKIP, forbidden
+for READY), `reason` (1-200, required for SKIP), `performedBy?`, `clientRef`
+(uuid, the offline-queue idempotency key), `occurredAt?` (device time of the tap).
+
+In one transaction, after the visit row is locked:
+
+1. **Replay.** A `visit_write` row with this `clientRef` in the organization
+   → `200` with the current view; nothing is written and no event is sent
+   (also when the visit is `READY` by now). A replayed write whose `clientRef`
+   was never accepted gets the normal checks, so a queue replayed after
+   reception already marked the step answers `409 STEP_CONFLICT`.
+2. Visit `RECEIVED` or `IN_PROGRESS`, else `409 STEP_CONFLICT`. Steps are
+   read ordered by `sort`.
+3. **Performer.** Default: the caller. An EMPLOYEE may only name themselves
+   (else 403 `FORBIDDEN`). OWNER/RECEPTION may name an active staff user with
+   a segment on the visit (else 400 `VALIDATION_FAILED` on `performedBy`).
+   `recorded_by` is always the caller.
+4. **Time.** `at = effectiveOccurredAt(occurredAt, now)` (older than 12 h or
+   more than 2 min ahead → now), then never before the appointment's
+   `checked_in_at`; `applyStepAction` also keeps it after the latest recorded
+   step time.
+5. **Action** (`applyStepAction`): START closes the open work step (`DONE`,
+   `finishedAt = at`) and opens the stage; SKIP marks the stage `SKIPPED`
+   (from `PENDING` or `IN_PROGRESS`); READY closes the open step and needs
+   every work step `DONE`/`SKIPPED`. With `requireAfterPhoto` READY also needs
+   a `READY` media of kind `AFTER` whose `visit_id` is this visit (a photo of
+   another visit of the same pet does not count). Errors: `409 STEP_CONFLICT`
+   (step not in the needed state, visit already ready), `409 STEP_ORDER`
+   (an earlier work step still `PENDING`), `409 AFTER_PHOTO_REQUIRED`.
+6. **Writes.** Changed steps are updated; the touched step stores
+   `client_ref` (and `skip_reason` for SKIP). The visit status follows the
+   steps (`canTransitionVisit` guard). One `visit_write` row. Audits:
+   `visit_step.on_behalf` when the performer is not the caller, and
+   `visit_step.skip` for SKIP (`after`: visit id, stage, action, status,
+   times, performer and recorder ids, `clientRef`, plus `reason` for skips).
+7. **READY** → `publishReport`. **Otherwise** → `storeEta` and
+   `maybeQueueEtaNotice`.
+
+After commit one realtime `visit` event (`step`/`stepStatus` of the touched
+step) on the appointment and board channels. A failed publish is logged, never
+an error. Two concurrent writes on one visit serialize on the row lock: the
+second sees the first's result (`409 STEP_CONFLICT` for a second START of the
+same stage or a second READY). The same `clientRef` committed in parallel for
+another visit → `409 STEP_CONFLICT` (never 500).
+
+### Report publish and ETA notice (`report-publish.ts`)
+
+| Helper | What it does |
+|---|---|
+| `publishReport(tx, orgId, visitId, at)` | Upserts `visit_report` with `published_at = at`, sets `pet_visit.ready_at` and `report_published_at` to `at`, writes outbox `visit.ready` `{ visitId }` |
+| `maybeQueueEtaNotice(tx, orgId, visitId, eta, prev, now, thresholdMin)` | Not for `READY`/`PICKED_UP` visits. Baseline = `eta_notified_eta ?? prev` (none → nothing). When `shouldNotifyEtaChange` (move ≥ `etaNotifyThresholdMin` and the last notice at least 60 min ago, or none yet) writes outbox `visit.eta_changed` `{ visitId }` and sets `eta_notified_eta = eta`, `eta_notified_at = now`. Returns whether it queued. The ETA worker (Task 12) reuses it |
+
+## Step corrections
+
+`PATCH /staff/visits/:id/steps/:stage` (OWNER, RECEPTION; EMPLOYEE 403) →
+`200 StaffVisitView`. Corrects a recorded step's times or performer.
+
+Body (`StepCorrectionSchema`, strict, at least one key): `startedAt?`
+(instant or null), `finishedAt?` (instant or null), `performedBy?`.
+
+| Case | Answer |
+|---|---|
+| `:stage` not a step stage, or `RECEIVED` | 400 `VALIDATION_FAILED` |
+| Another organization's visit, or a stage the visit does not have | 404 `NOT_FOUND` |
+| The step is still `PENDING` | 409 `STEP_CONFLICT` |
+| A new time before the appointment's `checked_in_at` or after now + 2 min | 400 `VALIDATION_FAILED`, `detail: OUT_OF_RANGE` |
+| The resulting timeline fails `validateSteps` (e.g. `finishedAt` before `startedAt`, overlap with the next step) | 400 `VALIDATION_FAILED`, `detail: INVALID_TIMELINE` |
+| `performedBy` not an active staff user with a segment on the visit | 400 `VALIDATION_FAILED` |
+
+On success (visit row locked): the step is updated (a corrected `READY`
+`finishedAt` also moves `pet_visit.ready_at`; `report_published_at` keeps the
+real publish time), audit `visit_step.correct` (`before`/`after`: times and
+performer ids; `after` also visit id, stage, status), `storeEta`, and after
+commit a realtime `visit` event for the corrected step.
 
 ## Staff visit view
 

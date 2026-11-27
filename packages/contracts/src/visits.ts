@@ -89,3 +89,40 @@ export const CheckInResultSchema = z.object({
   ),
 });
 export type CheckInResult = z.infer<typeof CheckInResultSchema>;
+
+/** Work stages a step write names (`RECEIVED` and `READY` are not work stages). */
+export const WorkStageSchema = z.enum(["BATH", "DRY", "GROOM", "FINISH"]);
+export type WorkStage = z.infer<typeof WorkStageSchema>;
+
+/**
+ * `POST /staff/visits/:id/steps`. START/SKIP need `stage`, READY forbids it;
+ * SKIP needs `reason`. `clientRef` is the offline-queue idempotency key;
+ * `occurredAt` is the device time of the tap (clamped server-side).
+ */
+export const StepWriteSchema = z
+  .object({
+    action: z.enum(["START", "SKIP", "READY"]),
+    stage: WorkStageSchema.optional(),
+    reason: z.string().trim().min(1).max(200).optional(),
+    performedBy: IdSchema.optional(),
+    clientRef: z.string().uuid(),
+    occurredAt: IsoInstantSchema.optional(),
+  })
+  .strict()
+  .superRefine((b, ctx) => {
+    if (b.action === "READY" && b.stage !== undefined) ctx.addIssue({ code: "custom", path: ["stage"], message: "READY takes no stage" });
+    if (b.action !== "READY" && b.stage === undefined) ctx.addIssue({ code: "custom", path: ["stage"], message: `${b.action} needs a stage` });
+    if (b.action === "SKIP" && b.reason === undefined) ctx.addIssue({ code: "custom", path: ["reason"], message: "SKIP needs a reason" });
+  });
+export type StepWrite = z.infer<typeof StepWriteSchema>;
+
+/** `PATCH /staff/visits/:id/steps/:stage` (OWNER, RECEPTION): at least one key. */
+export const StepCorrectionSchema = z
+  .object({
+    startedAt: IsoInstantSchema.nullable().optional(),
+    finishedAt: IsoInstantSchema.nullable().optional(),
+    performedBy: IdSchema.optional(),
+  })
+  .strict()
+  .refine((b) => b.startedAt !== undefined || b.finishedAt !== undefined || b.performedBy !== undefined, "Send at least one of startedAt, finishedAt, performedBy");
+export type StepCorrection = z.infer<typeof StepCorrectionSchema>;

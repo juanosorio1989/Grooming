@@ -2,7 +2,6 @@ import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { firstValueFrom, take, toArray, timeout } from "rxjs";
 import { CheckInResultSchema, StaffAppointmentViewSchema, type LocationSettings, type StaffRole } from "@grooming/contracts";
-import type { BookingMode, SizeClass, CoatType } from "@prisma/client";
 import { apptChannel, type VisitEnvelope } from "../../../src/realtime/channels.js";
 import { RealtimeService } from "../../../src/realtime/realtime.service.js";
 import { VisitAccess } from "../../../src/visits/visit-access.js";
@@ -10,26 +9,11 @@ import { createIntegrationApp, resetState } from "../app.js";
 import { FROM, local, seedBookableTuesday } from "../bookable-day.js";
 import { createStaff, FIXTURE_SETTINGS, seedFixture, type Fixture } from "../helpers.js";
 import { staffToken } from "../tokens.js";
+import { seedGroomService, seedTodayAppt, type SeedApptOpts, type SeedPet, type Seeded } from "./visit-fixture.js";
 
 const MIN = 60_000;
-const HOUR = 60 * MIN;
 
 type Body = Record<string, unknown>;
-
-interface SeedPet {
-  petId: string;
-  sizeClass?: SizeClass;
-  coat?: CoatType;
-  /** Drop-off kennel for this pet (a KENNEL segment from the start to the end of its work + 60 min). */
-  kennel?: string;
-}
-
-interface Seeded {
-  appointmentId: string;
-  visitIds: string[];
-  /** Start of the first work segment (ms). */
-  start: number;
-}
 
 describe("POST /v1/staff/appointments/:id/check-in", () => {
   let ctx: Awaited<ReturnType<typeof createIntegrationApp>>;
@@ -44,29 +28,7 @@ describe("POST /v1/staff/appointments/:id/check-in", () => {
     ctx = await createIntegrationApp();
     await resetState(ctx.prisma, ctx.redis);
     f = await seedFixture(ctx.prisma);
-    const groom = await ctx.prisma.service.create({
-      data: {
-        organizationId: f.orgId,
-        name: { en: "Groom", es: "Corte" },
-        species: "DOG",
-        stage: "GROOM",
-        isMain: true,
-        requiredSkill: "GROOMER",
-        bufferAfterMin: 0,
-      },
-    });
-    groomId = groom.id;
-    const price = (serviceId: string, sizeClass: SizeClass, durationMin: number, priceCents: number) => ({
-      organizationId: f.orgId,
-      serviceId,
-      sizeClass,
-      coatType: null,
-      durationMin,
-      priceCents,
-    });
-    await ctx.prisma.servicePrice.createMany({
-      data: [price(f.serviceId, "M", 60, 4500), price(f.serviceId, "L", 75, 6000), price(groomId, "M", 90, 5000), price(groomId, "L", 120, 7000)],
-    });
+    groomId = await seedGroomService(ctx.prisma, f);
     await ctx.prisma.employeeProfile.create({ data: { staffUserId: f.staffA, displayName: "Bea", skills: ["BATHER"] } });
     const luna = await ctx.prisma.pet.create({
       data: { organizationId: f.orgId, customerId: f.customerId, name: "Luna", species: "DOG", breed: "Beagle", weightG: 8_000, sizeClass: "S", coatType: "SMOOTH" },
@@ -91,75 +53,8 @@ describe("POST /v1/staff/appointments/:id/check-in", () => {
     ctx.prisma.location.update({ where: { id: f.locationId }, data: { settings: { ...FIXTURE_SETTINGS, ...patch } } });
   const visitRow = (id: string) => ctx.prisma.petVisit.findUniqueOrThrow({ where: { id }, include: { steps: { orderBy: { sort: "asc" } } } });
 
-  /**
-   * An appointment today (real clock): pet i has BATH (staffA, tub 1) at start + i*150 min for 60 min,
-   * then GROOM (staffB) for 90 min; a drop-off pet with `kennel` also has a KENNEL segment
-   * [start, its last work end + 60 min). Services and quotes use the M prices (9500).
-   */
-  async function seedAppt(
-    pets: SeedPet[],
-    opts: { mode?: BookingMode; dayOffset?: number; status?: "BOOKED" | "CANCELLED"; staff?: [string, string] } = {},
-  ): Promise<Seeded> {
-    const mode = opts.mode ?? "WAIT";
-    const [bather, groomer] = opts.staff ?? [f.staffA, f.staffB];
-    const start = Date.now() + (opts.dayOffset ?? 0) * 24 * HOUR;
-    const appt = await ctx.prisma.appointment.create({
-      data: {
-        organizationId: f.orgId,
-        locationId: f.locationId,
-        customerId: f.customerId,
-        status: opts.status ?? "BOOKED",
-        source: "RECEPTION",
-        bookingMode: mode,
-        dropOffAt: mode === "DROP_OFF" ? new Date(start) : null,
-      },
-    });
-    const visitIds: string[] = [];
-    for (const [i, p] of pets.entries()) {
-      const base = start + i * 150 * MIN;
-      const workEnd = base + 150 * MIN;
-      const visit = await ctx.prisma.petVisit.create({
-        data: {
-          organizationId: f.orgId,
-          appointmentId: appt.id,
-          petId: p.petId,
-          position: i,
-          status: opts.status ?? "BOOKED",
-          sizeClassAtBooking: p.sizeClass ?? "M",
-          coatTypeAtBooking: p.coat ?? "CURLY",
-          kennelResourceId: p.kennel ?? null,
-          priceCentsQuoted: 9500,
-        },
-      });
-      visitIds.push(visit.id);
-      await ctx.prisma.petVisitService.createMany({
-        data: [
-          { organizationId: f.orgId, petVisitId: visit.id, serviceId: f.serviceId, priceCents: 4500, durationMin: 60 },
-          { organizationId: f.orgId, petVisitId: visit.id, serviceId: groomId, priceCents: 5000, durationMin: 90 },
-        ],
-      });
-      const seg = (stage: "BATH" | "GROOM" | "KENNEL", from: number, to: number, extra: { staffUserId?: string; resourceId?: string; serviceId?: string; priceCents: number }) => ({
-        organizationId: f.orgId,
-        appointmentId: appt.id,
-        petVisitId: visit.id,
-        stage,
-        startsAt: new Date(from),
-        endsAt: new Date(to),
-        blockEndsAt: new Date(to),
-        durationMin: Math.round((to - from) / MIN),
-        occupies: opts.status !== "CANCELLED",
-        ...extra,
-      });
-      await ctx.prisma.appointmentSegment.createMany({
-        data: [
-          seg("BATH", base, base + 60 * MIN, { staffUserId: bather, serviceId: f.serviceId, priceCents: 4500 }),
-          seg("GROOM", base + 60 * MIN, workEnd, { staffUserId: groomer, serviceId: groomId, priceCents: 5000 }),
-          ...(p.kennel ? [seg("KENNEL", start, workEnd + 60 * MIN, { resourceId: p.kennel, priceCents: 0 })] : []),
-        ],
-      });
-    }
-    return { appointmentId: appt.id, visitIds, start };
-  }
+  /** Today's appointment (shared fixture `seedTodayAppt`): BATH (staffA) then GROOM (staffB) per pet. */
+  const seedAppt = (pets: SeedPet[], opts: SeedApptOpts = {}): Promise<Seeded> => seedTodayAppt(ctx.prisma, f, groomId, pets, opts);
 
   let staffSeq = 0;
   /** Two new employees (bather, groomer), so a second appointment today does not overlap the first. */
