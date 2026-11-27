@@ -74,6 +74,56 @@ commit one realtime `visit` event per pet (`step: RECEIVED`, `stepStatus: DONE`,
 Result: `appointmentStatus` and, per pet in body order, `visit`
 (`StaffVisitView`), `sizeClassChanged`, `requote` (or null) and `vaccines`.
 
+## Check-out and payments
+
+`POST /staff/appointments/:id/check-out` (OWNER, RECEPTION; EMPLOYEE 403) →
+`200 CheckOutResult`. Code: `check-out.service.ts`.
+
+Body (`CheckOutSchema`, strict): `pets` (0-4 entries of
+`{ visitId, pickedUpByName (trimmed, 1-80) }`) and `payments` (0-5 entries of
+`{ amountCents (1..10000000), method }`, `method` one of `CASH`,
+`CARD_EXTERNAL`, `ZELLE`, `VENMO`, `OTHER`). At least one pet or one payment
+(else 400). Payments are **recorded only**: no card data is accepted or stored
+and nothing is processed.
+
+| Case | Answer |
+|---|---|
+| Empty body, both lists empty, unknown keys, or the same `visitId` twice | 400 `VALIDATION_FAILED` |
+| Unknown appointment, another organization's, or a hold | 404 `NOT_FOUND` |
+| Appointment not `IN_SHOP` (`BOOKED`, `COMPLETED`, ...), also for payments only | 409 `CONFLICT` |
+| A listed visit belongs to another appointment, or is not `READY` | 409 `CONFLICT`, nothing written (no pet, no payment) |
+
+One transaction (lock the appointment, then its visits in id order):
+
+1. **Per pet.** Visit → `PICKED_UP`, `picked_up_at` = now,
+   `picked_up_by_name`, `kennel_conflict_at` cleared. Its `KENNEL` segment (if
+   any) gets `ends_at = block_ends_at = max(now, starts_at + 1 ms)` so the
+   kennel is free for new bookings right away (`segment_time_order` holds).
+   The end is never moved later than it already was: an overstayed kennel whose
+   next booking starts right after it keeps its end, so the pickup cannot
+   collide with that booking. Audit `visit.check_out` on the `pet_visit`
+   (`before`: `READY`; `after`: appointment id, status, `pickedUpAt`,
+   `pickedUpByNameLength` and the released kennel segments; never the name).
+2. **Per payment.** A `payment_record` row (amount, method, recorded by the
+   caller, `recorded_at` = now); audit `payment.record` on the
+   `payment_record` (`after`: appointment id, amount, method, time).
+3. **Appointment.** `appointmentStatusAfterVisits`: when every visit that is
+   not `CANCELLED`/`NO_SHOW` is `PICKED_UP`, the appointment becomes
+   `COMPLETED` with `completed_at` = now; otherwise it stays `IN_SHOP`.
+
+After commit one realtime `visit` event per picked-up pet (`status: PICKED_UP`,
+`step: null`). A failed publish is logged, never an error.
+
+Result (`CheckOutResult`, for the whole appointment): `appointmentStatus`,
+`visits` (every visit as `StaffVisitView`, by position), `payments` (every
+payment of the appointment, oldest first), `totalDueCents` (sum of
+`price_cents_final ?? price_cents_quoted` over visits not `CANCELLED`/`NO_SHOW`)
+and `totalPaidCents` (sum of the appointment's payments).
+
+`GET /staff/appointments/:id/payments` (OWNER, RECEPTION; EMPLOYEE 403) →
+`200 PaymentView[]` (`id`, `amountCents`, `method`, `recordedBy` staff id,
+`recordedAt`), oldest first. Unknown, another organization's, or a hold → 404.
+
 ## Steps
 
 `POST /staff/visits/:id/steps` (all staff roles; EMPLOYEE only on a visit with

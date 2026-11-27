@@ -92,6 +92,53 @@ export const CheckInResultSchema = z.object({
 });
 export type CheckInResult = z.infer<typeof CheckInResultSchema>;
 
+/** How a payment was taken. Recorded only: no card data is stored and nothing is processed. */
+export const PaymentMethodSchema = z.enum(["CASH", "CARD_EXTERNAL", "ZELLE", "VENMO", "OTHER"]);
+export type PaymentMethod = z.infer<typeof PaymentMethodSchema>;
+
+/**
+ * `POST /staff/appointments/:id/check-out` (OWNER, RECEPTION): up to 4 READY pets picked up
+ * (`pickedUpByName` = who collected the pet) and up to 5 recorded payments; at least one of the two.
+ */
+export const CheckOutSchema = z
+  .object({
+    pets: z
+      .array(z.object({ visitId: IdSchema, pickedUpByName: z.string().trim().min(1).max(80) }).strict())
+      .max(4)
+      .default([]),
+    payments: z
+      .array(z.object({ amountCents: z.number().int().min(1).max(10_000_000), method: PaymentMethodSchema }).strict())
+      .max(5)
+      .default([]),
+  })
+  .strict()
+  .refine((b) => b.pets.length > 0 || b.payments.length > 0, "Send at least one pet or one payment");
+export type CheckOut = z.infer<typeof CheckOutSchema>;
+
+/** One recorded payment (`GET /staff/appointments/:id/payments`, oldest first). */
+export const PaymentViewSchema = z.object({
+  id: IdSchema,
+  amountCents: MoneyCentsSchema,
+  method: PaymentMethodSchema,
+  recordedBy: IdSchema,
+  recordedAt: IsoInstantSchema,
+});
+export type PaymentView = z.infer<typeof PaymentViewSchema>;
+
+/**
+ * Check-out result for the whole appointment: every visit (by position), every payment (oldest
+ * first), `totalDueCents` = sum of `priceCentsFinal ?? priceCentsQuoted` over visits not
+ * CANCELLED/NO_SHOW, `totalPaidCents` = sum of the appointment's payments.
+ */
+export const CheckOutResultSchema = z.object({
+  appointmentStatus: AppointmentStatusSchema,
+  visits: z.array(StaffVisitViewSchema),
+  payments: z.array(PaymentViewSchema),
+  totalDueCents: MoneyCentsSchema,
+  totalPaidCents: MoneyCentsSchema,
+});
+export type CheckOutResult = z.infer<typeof CheckOutResultSchema>;
+
 /** Work stages a step write names (`RECEIVED` and `READY` are not work stages). */
 export const WorkStageSchema = z.enum(["BATH", "DRY", "GROOM", "FINISH"]);
 export type WorkStage = z.infer<typeof WorkStageSchema>;

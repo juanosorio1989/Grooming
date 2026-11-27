@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   CheckInResultSchema,
   CheckInSchema,
+  CheckOutResultSchema,
+  CheckOutSchema,
+  PaymentViewSchema,
   MyVisitsQuerySchema,
   ObservationCreateSchema,
   ReportPatchSchema,
@@ -139,5 +142,44 @@ describe("MyVisitsQuerySchema", () => {
     expect(MyVisitsQuerySchema.parse({ date: "2026-11-27" })).toEqual({ date: "2026-11-27" });
     expect(MyVisitsQuerySchema.safeParse({ date: "2026-02-30" }).success).toBe(false);
     expect(MyVisitsQuerySchema.safeParse({ date: "2026-11-27", x: "1" }).success).toBe(false);
+  });
+});
+
+describe("CheckOutSchema", () => {
+  it("defaults pets and payments to [] and trims pickedUpByName", () => {
+    expect(CheckOutSchema.parse({ payments: [{ amountCents: 4000, method: "CASH" }] }).pets).toEqual([]);
+    const r = CheckOutSchema.parse({ pets: [{ visitId: V1, pickedUpByName: "  Ana  " }] });
+    expect(r).toEqual({ pets: [{ visitId: V1, pickedUpByName: "Ana" }], payments: [] });
+  });
+
+  it("rejects an empty body and empty lists", () => {
+    expect(CheckOutSchema.safeParse({}).success).toBe(false);
+    expect(CheckOutSchema.safeParse({ pets: [], payments: [] }).success).toBe(false);
+  });
+
+  it("rejects unknown keys, a blank or long name, bad amounts and methods, and too many entries", () => {
+    expect(CheckOutSchema.safeParse({ pets: [{ visitId: V1, pickedUpByName: "Ana" }], tip: 1 }).success).toBe(false);
+    expect(CheckOutSchema.safeParse({ pets: [{ visitId: V1, pickedUpByName: "Ana", phone: "1" }] }).success).toBe(false);
+    expect(CheckOutSchema.safeParse({ pets: [{ visitId: V1, pickedUpByName: "   " }] }).success).toBe(false);
+    expect(CheckOutSchema.safeParse({ pets: [{ visitId: V1, pickedUpByName: "x".repeat(81) }] }).success).toBe(false);
+    for (const amountCents of [0, -1, 1.5, 10_000_001]) {
+      expect(CheckOutSchema.safeParse({ payments: [{ amountCents, method: "CASH" }] }).success).toBe(false);
+    }
+    expect(CheckOutSchema.safeParse({ payments: [{ amountCents: 100, method: "CARD" }] }).success).toBe(false);
+    expect(CheckOutSchema.safeParse({ payments: [{ amountCents: 100, method: "CASH", card: "4242" }] }).success).toBe(false);
+    const pay = { amountCents: 100, method: "ZELLE" };
+    expect(CheckOutSchema.safeParse({ payments: Array(5).fill(pay) }).success).toBe(true);
+    expect(CheckOutSchema.safeParse({ payments: Array(6).fill(pay) }).success).toBe(false);
+    const pet = { visitId: V1, pickedUpByName: "Ana" };
+    expect(CheckOutSchema.safeParse({ pets: Array(5).fill(pet) }).success).toBe(false);
+  });
+});
+
+describe("CheckOutResultSchema", () => {
+  it("parses a result with a payment view", () => {
+    const payment = { id: V2, amountCents: 4000, method: "CARD_EXTERNAL", recordedBy: V1, recordedAt: "2026-11-20T15:00:00.000Z" };
+    expect(PaymentViewSchema.parse(payment)).toEqual(payment);
+    const r = { appointmentStatus: "COMPLETED", visits: [], payments: [payment], totalDueCents: 9500, totalPaidCents: 4000 };
+    expect(CheckOutResultSchema.parse(r)).toEqual(r);
   });
 });

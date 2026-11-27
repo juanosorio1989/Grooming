@@ -3,6 +3,7 @@ import { AuditModule } from "../audit/audit.module.js";
 import { MediaModule } from "../media/media.module.js";
 import { PetsModule } from "../pets/pets.module.js";
 import { CheckInService } from "./check-in.service.js";
+import { CheckOutService } from "./check-out.service.js";
 import { MyVisitsService } from "./my-visits.service.js";
 import { ObservationsService } from "./observations.service.js";
 import { ReportService } from "./report.service.js";
@@ -15,7 +16,7 @@ import { VisitDetailService } from "./visit-detail.service.js";
 @Module({
   imports: [PetsModule, AuditModule, MediaModule],
   controllers: [StaffVisitsController],
-  providers: [VisitAccess, CheckInService, StepsService, ObservationsService, ReportService, VisitDetailService, MyVisitsService],
+  providers: [VisitAccess, CheckInService, CheckOutService, StepsService, ObservationsService, ReportService, VisitDetailService, MyVisitsService],
   exports: [VisitAccess],
 })
 export class VisitsModule {}
