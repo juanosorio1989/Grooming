@@ -236,6 +236,7 @@ describe("ETA worker and kennel overstay worker", () => {
       const k = await kennelSeg(visitId);
       expect(k.endsAt.getTime()).toBe(now + 15 * MIN);
       expect(k.blockEndsAt.getTime()).toBe(now + 15 * MIN);
+      expect(k.durationMin).toBe(Math.round((now + 15 * MIN - k.startsAt.getTime()) / MIN));
       expect((await visitRow(visitId)).kennelConflictAt).toBeNull();
       // A kennel already ending after now + 15 min is left alone.
       expect(await ctx.app.get(KennelOverstayWorker).runOnce(new Date(now))).toEqual({ extended: 0, conflicts: 0 });

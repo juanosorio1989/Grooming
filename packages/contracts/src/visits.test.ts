@@ -152,6 +152,13 @@ describe("CheckOutSchema", () => {
     expect(r).toEqual({ pets: [{ visitId: V1, pickedUpByName: "Ana" }], payments: [] });
   });
 
+  it("lower-cases payments[].clientRef, so a retry with an upper-case key is the same key", () => {
+    const upper = "0194B2A0-0000-7000-8000-00000000ABCD";
+    const r = CheckOutSchema.parse({ payments: [{ amountCents: 4000, method: "CASH", clientRef: upper }] });
+    expect(r.payments[0]!.clientRef).toBe(upper.toLowerCase());
+    expect(CheckOutSchema.safeParse({ payments: [{ amountCents: 4000, method: "CASH", clientRef: "NOT-A-UUID" }] }).success).toBe(false);
+  });
+
   it("rejects an empty body and empty lists", () => {
     expect(CheckOutSchema.safeParse({}).success).toBe(false);
     expect(CheckOutSchema.safeParse({ pets: [], payments: [] }).success).toBe(false);

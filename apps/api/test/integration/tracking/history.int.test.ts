@@ -110,7 +110,8 @@ describe("owner pet history", () => {
     expect(list.map((v) => v.visitId)).toEqual([today.visitIds[0], recent.visitId, old.visitId]);
     expect(list.map((v) => v.date)).toEqual([new Date(today.start).toISOString(), new Date(recent.start).toISOString(), new Date(old.start).toISOString()]);
     const [now, r, o] = list;
-    expect(now).toMatchObject({ status: "RECEIVED", report: null, priceCentsFinal: null });
+    // No final price yet: the quoted price (9500) is shown.
+    expect(now).toMatchObject({ status: "RECEIVED", report: null, priceCentsFinal: 9500 });
     expect(now!.steps[0]).toMatchObject({ stage: "RECEIVED", status: "DONE", by: "Staff" });
     expect(r).toMatchObject({ appointmentId: recent.appointmentId, status: "PICKED_UP", report: null, priceCentsFinal: 9000 });
     expect(o!.report).toMatchObject({ summaryNote: "Visit 14", nextVisitWeeks: 6, observations: [], media: [{ id: afterOld, kind: "AFTER" }] });

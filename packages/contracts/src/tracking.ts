@@ -64,6 +64,7 @@ export const PetHistorySchema = z.array(
     services: z.array(LocalizedTextSchema),
     steps: z.array(TrackStepSchema),
     report: TrackReportSchema.nullable(),
+    /** The visit's final price, else its quoted price (the name is kept for compatibility). */
     priceCentsFinal: MoneyCentsSchema.nullable(),
   }),
 );

@@ -171,6 +171,20 @@ describe("staff step writes and corrections", () => {
     expect((await step(visitId, { action: "START", stage: "BATH", clientRef: recRef }, bather)).status).toBe(200);
   });
 
+  it("a clientRef already accepted on another visit → 409 STEP_CONFLICT, nothing written on this visit", async () => {
+    const a = await checkedIn();
+    const b = await checkedIn(await freshStaff());
+    const ref = randomUUID();
+    expect((await step(a.visitId, { action: "START", stage: "BATH", performedBy: B, clientRef: ref }, reception)).status).toBe(200);
+    const before = await stepRow(b.visitId, "BATH");
+    expect409(await step(b.visitId, { action: "START", stage: "BATH", clientRef: ref }, reception), "STEP_CONFLICT");
+    expect(await stepRow(b.visitId, "BATH")).toEqual(before);
+    expect((await visitRow(b.visitId)).status).toBe("RECEIVED");
+    expect(await ctx.prisma.visitWrite.count()).toBe(1);
+    // The same ref on its own visit still replays.
+    expect((await step(a.visitId, { action: "START", stage: "BATH", performedBy: B, clientRef: ref }, reception)).status).toBe(200);
+  });
+
   it("Review Focus 2: concurrent START BATH → one 200, one 409 STEP_CONFLICT, one IN_PROGRESS row; concurrent READY → one 200, one visit.ready row", async () => {
     const { visitId } = await checkedIn();
     const starts = await Promise.all([
@@ -407,6 +421,19 @@ describe("staff step writes and corrections", () => {
       expect(inverted.body).toMatchObject({ code: "VALIDATION_FAILED", detail: "INVALID_TIMELINE" });
       expect(await stepRow(visitId, "BATH")).toEqual(bath);
       expect(await ctx.prisma.auditLog.count({ where: { action: "visit_step.correct" } })).toBe(0);
+    });
+
+    it("follows the report lock: 24 h + 1 min after report publish → 409 REPORT_LOCKED, nothing changed; just before 24 h → 200", async () => {
+      const { visitId } = await bathDone();
+      const bath = await stepRow(visitId, "BATH");
+      const t = new Date(bath.startedAt!.getTime() - MIN).toISOString();
+      await ctx.prisma.petVisit.update({ where: { id: visitId }, data: { reportPublishedAt: new Date(Date.now() - 24 * HOUR - MIN) } });
+      expect409(await correct(visitId, "BATH", { startedAt: t }, reception), "REPORT_LOCKED");
+      expect(await stepRow(visitId, "BATH")).toEqual(bath);
+      expect(await ctx.prisma.auditLog.count({ where: { action: "visit_step.correct" } })).toBe(0);
+
+      await ctx.prisma.petVisit.update({ where: { id: visitId }, data: { reportPublishedAt: new Date(Date.now() - 24 * HOUR + 5 * MIN) } });
+      expect((await correct(visitId, "BATH", { startedAt: t }, reception)).status).toBe(200);
     });
 
     it("EMPLOYEE → 403; stage RECEIVED → 400; a PENDING step → 409 STEP_CONFLICT; an empty body → 400", async () => {

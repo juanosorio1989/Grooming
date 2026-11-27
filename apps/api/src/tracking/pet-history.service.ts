@@ -20,7 +20,8 @@ export class PetHistoryService {
   /**
    * Own, live pet of an active customer (else 401 / 404). Visits checked in or
    * later (RECEIVED, IN_PROGRESS, READY, PICKED_UP), newest first by the
-   * appointment start; the report only once published. Media URLs come from
+   * appointment start; the report only once published; `priceCentsFinal` =
+   * final price, else the quoted price. Media URLs come from
    * `GET /media/:id/url`, which applies the same publish rule.
    */
   async list(customerId: string, petId: string): Promise<PetHistory> {
@@ -46,7 +47,8 @@ export class PetHistoryService {
           services: ownerServices(v),
           steps: ownerSteps(v),
           report: ownerReport(v),
-          priceCentsFinal: v.priceCentsFinal,
+          // The field keeps its name: the final price once set, else the quoted price.
+          priceCentsFinal: v.priceCentsFinal ?? v.priceCentsQuoted,
         };
       })
       .sort((a, b) => (a.date === b.date ? (a.visitId < b.visitId ? 1 : -1) : a.date < b.date ? 1 : -1));

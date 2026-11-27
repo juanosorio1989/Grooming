@@ -30,7 +30,8 @@ Only own, non-deleted pets; anything else is `404`.
 - `GET /me/pets/:id/history` → `PetHistory` (`PetHistoryService`, in `apps/api/src/tracking/`): the pet's visits that
   were checked in or later (`RECEIVED`, `IN_PROGRESS`, `READY`, `PICKED_UP`; never `BOOKED`, `CANCELLED`, `NO_SHOW`),
   newest first by the appointment start (`date`). Each entry has the services' names, steps (`by` = display name, else
-  `"Staff"`), `priceCentsFinal` and `report` (the same shape as on the tracking page), which is `null` until the
+  `"Staff"`), `priceCentsFinal` (the final price, else the quoted price while none is set; the name is kept) and
+  `report` (the same shape as on the tracking page), which is `null` until the
   report is published. Photo ids in the report are read with `GET /media/:id/url` (owners read visit photos of their
   own pets only once the report is published). A deleted customer is `401`. See [Tracking](tracking.md).
 

@@ -943,10 +943,13 @@ model AppointmentSegment {
   startsAt       DateTime     @map("starts_at") @db.Timestamptz(3)
   endsAt         DateTime     @map("ends_at") @db.Timestamptz(3)
   /// `ends_at + buffer_after_min`, or `ends_at` when the buffer is dropped for a same-employee
-  /// back-to-back segment (see availability.md); the API always stores `blockEnd` from the
-  /// validated plan, never recomputes it.
+  /// back-to-back segment (see availability.md). Booking and the segment move store the
+  /// engine's `blockEnd` for the (re-timed) plan (the move recomputes it with `blockEndFor`);
+  /// KENNEL segments keep `block_ends_at = ends_at` (check-in kennel, check-out release,
+  /// overstay extension).
   blockEndsAt    DateTime     @map("block_ends_at") @db.Timestamptz(3)
-  /// Snapshot at booking time.
+  /// Planned length in minutes, set at booking; a KENNEL segment's is updated when check-out
+  /// shortens it or the overstay worker extends it.
   durationMin    Int          @map("duration_min")
   /// Snapshot at booking time.
   priceCents     Int          @map("price_cents")

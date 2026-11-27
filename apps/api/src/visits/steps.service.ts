@@ -24,6 +24,7 @@ import { pgSqlState } from "../common/pg-error.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { RealtimeService } from "../realtime/realtime.service.js";
 import { TenancyService } from "../tenancy/tenancy.service.js";
+import { isReportEditable } from "./report-lock.js";
 import { maybeQueueEtaNotice, publishReport } from "./report-publish.js";
 import { VisitAccess } from "./visit-access.js";
 import { visitEnvelope } from "./visit-events.js";
@@ -68,7 +69,7 @@ export class StepsService {
    * `POST /staff/visits/:id/steps`. Outside the transaction: access (404) and
    * the appointment's check-in time and location settings. Transaction: lock
    * the visit; a `visit_write` row with this `clientRef` → the current view,
-   * nothing written. Else the visit must be RECEIVED/IN_PROGRESS (409
+   * nothing written (409 STEP_CONFLICT when that row is another visit's). Else the visit must be RECEIVED/IN_PROGRESS (409
    * STEP_CONFLICT), the performer is checked, `at` = effectiveOccurredAt
    * bounded below by `checked_in_at`, `applyStepAction` decides (409 with its
    * code), changed steps, visit status, `visit_write`, audits, then the report
@@ -84,7 +85,11 @@ export class StepsService {
         const now = new Date();
         const visit = await this.access.load(p, visitId, { tx, lock: true });
         const replay = await tx.visitWrite.findUnique({ where: { organizationId_clientRef: { organizationId: orgId, clientRef: body.clientRef } } });
-        if (replay) return { view: await staffVisitView(tx, visitId), touched: null };
+        if (replay) {
+          // The key was accepted for another visit: never a silent no-op on this one.
+          if (replay.petVisitId !== visitId) throw stepError("STEP_CONFLICT");
+          return { view: await staffVisitView(tx, visitId), touched: null };
+        }
         if (visit.status !== "RECEIVED" && visit.status !== "IN_PROGRESS") throw stepError("STEP_CONFLICT");
         const performedBy = await this.performer(tx, p, orgId, visitId, body.performedBy);
 
@@ -193,7 +198,8 @@ export class StepsService {
 
   /**
    * `PATCH /staff/visits/:id/steps/:stage` (OWNER, RECEPTION): corrects a
-   * non-PENDING step's times or performer. New times must lie in
+   * non-PENDING step's times or performer; 409 REPORT_LOCKED once the report
+   * lock applies (`isReportEditable`). New times must lie in
    * [checked_in_at, now + 2 min] (400 OUT_OF_RANGE) and the whole timeline
    * must pass `validateSteps` (400 INVALID_TIMELINE). Audits
    * `visit_step.correct`, recomputes the ETA (a corrected READY step also
@@ -206,7 +212,11 @@ export class StepsService {
 
     const { view, touched } = await this.prisma.$transaction(async (tx) => {
       const now = new Date();
-      await this.access.load(p, visitId, { tx, lock: true });
+      const visit = await this.access.load(p, visitId, { tx, lock: true });
+      // Corrections follow the report-edit lock: the timeline is part of the published report card.
+      if (!isReportEditable(visit.reportPublishedAt, now)) {
+        throw new ConflictException({ code: "REPORT_LOCKED", message: "The report is locked; its steps can no longer be corrected" });
+      }
       const rows = await tx.visitStep.findMany({ where: { petVisitId: visitId, organizationId: orgId }, orderBy: { sort: "asc" } });
       const idx = rows.findIndex((r) => r.stage === stage);
       const row = rows[idx];

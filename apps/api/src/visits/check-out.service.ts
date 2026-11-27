@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import type { AccessClaims, CheckOut, CheckOutResult, PaymentView } from "@grooming/contracts";
+import { MINUTE } from "@grooming/datetime";
 import { appointmentStatusAfterVisits, canTransitionVisit } from "@grooming/tracking";
 import type { Prisma } from "@prisma/client";
 import { AuditService } from "../audit/audit.service.js";
@@ -242,7 +243,11 @@ export class CheckOutService {
     const released: { segmentId: string; resourceId: string | null; endsAt: string }[] = [];
     for (const k of kennels) {
       const end = Math.min(k.endsAt.getTime(), Math.max(now.getTime(), k.startsAt.getTime() + 1));
-      await tx.appointmentSegment.update({ where: { id: k.id }, data: { endsAt: new Date(end), blockEndsAt: new Date(end) } });
+      // duration_min follows the new length (minutes, rounded as for every kennel segment).
+      await tx.appointmentSegment.update({
+        where: { id: k.id },
+        data: { endsAt: new Date(end), blockEndsAt: new Date(end), durationMin: Math.round((end - k.startsAt.getTime()) / MINUTE) },
+      });
       released.push({ segmentId: k.id, resourceId: k.resourceId, endsAt: new Date(end).toISOString() });
     }
 

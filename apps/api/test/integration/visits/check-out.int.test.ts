@@ -177,6 +177,9 @@ describe("check-out and payments", () => {
     expect(seg1.endsAt.getTime()).toBe(expectedEnd);
     expect(seg1.blockEndsAt.getTime()).toBe(expectedEnd);
     expect(seg1.startsAt).toEqual(seg0.startsAt);
+    // duration_min follows the new length (no drift for a later segment move).
+    expect(seg1.durationMin).toBe(Math.round((expectedEnd - seg0.startsAt.getTime()) / MIN));
+    expect(seg1.durationMin).not.toBe(seg0.durationMin);
     // The kennel is free again: the same hold that collided before now goes in.
     await holdKennel(f.kennel1, holdFrom, holdFrom + HOUR);
     expect(await ctx.prisma.appointmentSegment.count({ where: { resourceId: f.kennel1, occupies: true } })).toBe(2);

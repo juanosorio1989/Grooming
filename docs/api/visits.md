@@ -94,7 +94,7 @@ Result: `appointmentStatus` and, per pet in body order, `visit`
 
 Body (`CheckOutSchema`, strict): `pets` (0-4 entries of
 `{ visitId, pickedUpByName (trimmed, 1-80) }`) and `payments` (0-5 entries of
-`{ amountCents (1..10000000), method, clientRef (uuid) }`, `method` one of
+`{ amountCents (1..10000000), method, clientRef (uuid, lower-cased by the contract, so the key is case-insensitive) }`, `method` one of
 `CASH`, `CARD_EXTERNAL`, `ZELLE`, `VENMO`, `OTHER`). At least one pet or one payment
 (else 400). Payments are **recorded only**: no card data is accepted or stored
 and nothing is processed.
@@ -114,7 +114,8 @@ whole-request replay check runs first, then the 409 checks above):
 1. **Per pet.** Visit → `PICKED_UP`, `picked_up_at` = now,
    `picked_up_by_name`, `kennel_conflict_at` cleared. Its `KENNEL` segment (if
    any) gets `ends_at = block_ends_at = max(now, starts_at + 1 ms)` so the
-   kennel is free for new bookings right away (`segment_time_order` holds).
+   kennel is free for new bookings right away (`segment_time_order` holds), and
+   `duration_min` = its new length in minutes (rounded).
    The end is never moved later than it already was: an overstayed kennel whose
    next booking starts right after it keeps its end, so the pickup cannot
    collide with that booking. Audit `visit.check_out` on the `pet_visit`
@@ -167,8 +168,9 @@ for READY), `reason` (1-200, required for SKIP), `performedBy?`, `clientRef`
 In one transaction, after the visit row is locked:
 
 1. **Replay.** A `visit_write` row with this `clientRef` in the organization
-   → `200` with the current view; nothing is written and no event is sent
-   (also when the visit is `READY` by now). A replayed write whose `clientRef`
+   for this visit → `200` with the current view; nothing is written and no
+   event is sent (also when the visit is `READY` by now). A row of another
+   visit → `409 STEP_CONFLICT`, nothing written. A replayed write whose `clientRef`
    was never accepted gets the normal checks, so a queue replayed after
    reception already marked the step answers `409 STEP_CONFLICT`.
 2. Visit `RECEIVED` or `IN_PROGRESS`, else `409 STEP_CONFLICT`. Steps are
@@ -224,6 +226,7 @@ Body (`StepCorrectionSchema`, strict, at least one key): `startedAt?`
 |---|---|
 | `:stage` not a step stage, or `RECEIVED` | 400 `VALIDATION_FAILED` |
 | Another organization's visit, or a stage the visit does not have | 404 `NOT_FOUND` |
+| The report lock applies (`report_published_at` + 24 h has passed, [Report-edit lock](#report-edit-lock-report-lockts)) | 409 `REPORT_LOCKED`, nothing written |
 | The step is still `PENDING` | 409 `STEP_CONFLICT` |
 | A new time before the appointment's `checked_in_at` or after now + 2 min | 400 `VALIDATION_FAILED`, `detail: OUT_OF_RANGE` |
 | The resulting timeline fails `validateSteps` (e.g. `finishedAt` before `startedAt`, overlap with the next step) | 400 `VALIDATION_FAILED`, `detail: INVALID_TIMELINE` |
@@ -291,7 +294,7 @@ sets `published_at`. No outbox row or realtime event.
 
 ### Report-edit lock (`report-lock.ts`)
 
-One rule for report edits and `DELETE /staff/media/:id`: editable while
+One rule for report edits, step corrections and `DELETE /staff/media/:id`: editable while
 unpublished, and strictly before `pet_visit.report_published_at` + 24 h
 (`REPORT_EDIT_WINDOW_MS`), with the app clock (`new Date()`).
 `publishReport` writes the same instant to `pet_visit.report_published_at` and
@@ -472,8 +475,8 @@ organization skipped). After commit a realtime `visit` event when
 **Kennel overstay worker** (`KENNEL_OVERSTAY_INTERVAL_MS`, lock
 `kennel-overstay`): READY visits with an occupying KENNEL segment ending before
 now + `KENNEL_OVERSTAY_EXTEND_MIN` (15) min. Per visit: recheck READY, set
-`ends_at` = `block_ends_at` = now + 15 min (`duration_min` stays the booking
-snapshot), clear `kennel_conflict_at`; after commit a realtime `visit` event.
+`ends_at` = `block_ends_at` = now + 15 min and `duration_min` = the new
+length in minutes (rounded), clear `kennel_conflict_at`; after commit a realtime `visit` event.
 When the kennel is booked by someone else in that window the exclusion
 constraint answers `23P01`: nothing is extended, and a second transaction locks
 this visit, then the visits owning the colliding segments in id order, and sets
@@ -483,6 +486,12 @@ flag is set. This visit's flag clears at its next successful extension or at
 check-out; the other visit's at its own next extension, check-in with a kennel,
 or check-out. While the conflict lasts, every run flags and publishes again.
 PICKED_UP visits are never extended. Returns `{ extended, conflicts }`.
+
+Plan drift: check-out and the overstay extension keep `duration_min` equal to
+the kennel's new length. Other ways a stored plan can drift from its
+`duration_min` values (for example rows changed before this rule) make the
+next segment move of that appointment fail with 400 `VALIDATION_FAILED`
+(`MALFORMED_PLAN`); re-planning such appointments is Plan 08.
 
 ## Staff visit view
 

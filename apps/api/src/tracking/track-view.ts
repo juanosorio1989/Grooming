@@ -23,6 +23,7 @@ export const OWNER_VISIT_SELECT = {
   etaAt: true,
   readyAt: true,
   priceCentsFinal: true,
+  priceCentsQuoted: true,
   reportPublishedAt: true,
   pet: { select: { name: true, species: true } },
   services: { orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { service: { select: { name: true } } } },

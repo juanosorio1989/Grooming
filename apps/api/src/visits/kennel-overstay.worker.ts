@@ -132,11 +132,13 @@ export class KennelOverstayWorker implements OnApplicationBootstrap, OnApplicati
       if (locked[0]?.status !== "READY") return { kind: "skipped" };
       const kennels = await tx.appointmentSegment.findMany({
         where: { petVisitId: visitId, organizationId: orgId, stage: "KENNEL", occupies: true, endsAt: { lt: until } },
-        select: { id: true },
+        select: { id: true, startsAt: true },
       });
       if (kennels.length === 0) return { kind: "skipped" };
       for (const k of kennels) {
-        await tx.appointmentSegment.update({ where: { id: k.id }, data: { endsAt: until, blockEndsAt: until } });
+        // duration_min follows the new length (minutes, rounded as for every kennel segment).
+        const durationMin = Math.round((until.getTime() - k.startsAt.getTime()) / MINUTE);
+        await tx.appointmentSegment.update({ where: { id: k.id }, data: { endsAt: until, blockEndsAt: until, durationMin } });
       }
       await tx.petVisit.update({ where: { id: visitId }, data: { kennelConflictAt: null } });
       return { kind: "extended" };

@@ -113,8 +113,8 @@ export const CheckOutSchema = z
           .object({
             amountCents: z.number().int().min(1).max(10_000_000),
             method: PaymentMethodSchema,
-            /** Idempotency key: a retried payment with the same key on the same appointment is recorded once. */
-            clientRef: z.string().uuid(),
+            /** Idempotency key: a retried payment with the same key on the same appointment is recorded once. Lower-cased, so the key is case-insensitive. */
+            clientRef: z.string().uuid().toLowerCase(),
           })
           .strict(),
       )
