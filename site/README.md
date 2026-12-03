@@ -13,10 +13,11 @@ registration). Hosted on Cloudflare Pages, project `wagcast`.
 ```sh
 python3 -m pip install --user markdown                  # needs the markdown package
 python3 site/build.py                                   # writes site/dist (git-ignored)
-npx wrangler pages deploy site/dist --project-name wagcast --branch main
+(cd site && npx wrangler pages deploy dist --project-name wagcast --branch main)  # from site/: wrangler refuses the workspace root
 ```
 
-One-time setup (owner, Cloudflare dashboard): `npx wrangler login`; Pages project `wagcast`; custom
+One-time setup: `npx wrangler login`; Pages project `wagcast` (created 2026-12-03 as classic Pages with
+`wrangler pages project create --force`, not a Worker; no `--force` needed after that). Owner, in the dashboard: custom
 domains `wagcast.com` and `www.wagcast.com`; Email Routing `support@wagcast.com` to the owner's inbox;
 `wagcast.app` redirects (301) to `https://wagcast.com`. See `docs/handoff.md`.
 
