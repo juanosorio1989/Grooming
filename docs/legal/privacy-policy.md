@@ -2,15 +2,15 @@
 
 > **Draft, not legal advice.** Written from what the product actually stores (spec
 > `docs/superpowers/specs/2026-11-18-mvp-design/`). A lawyer must review it before launch.
-> Placeholders: `[Brand]`, `[Operator]` (legal name once the company exists), `[contact email]`,
-> `[domain]`, `[effective date]`, `[backup days]`.
+> Owner choices 2026-12-03: operator named as "Wagcast" (no company or legal name yet; Google or Twilio may
+> ask for one), contact support@wagcast.com, backups "up to 30 days" (Neon's longest restore window).
+> This note is not published (`site/build.py` drops the leading quote).
 
-Effective date: [effective date]
+Effective date: December 3, 2026
 
-[Brand] ("we", "us") is software that pet grooming shops ("Shops") use to take bookings, run their
+Wagcast ("we", "us") is software that pet grooming shops ("Shops") use to take bookings, run their
 day and keep pet owners informed. This policy explains what we collect when you book with a Shop,
-follow your pet's visit, or work at a Shop, and what we do with it. [Brand] is operated by
-[Operator].
+follow your pet's visit, or work at a Shop, and what we do with it.
 
 ## Who is responsible
 
@@ -85,7 +85,7 @@ people you do not want to see your visit.
   delivery.
 - **Legal reasons:** when required by law, or to protect the rights, property or safety of people
   or the service.
-- **Business transfer:** if [Operator] is involved in a merger, acquisition or sale of assets, under
+- **Business transfer:** if Wagcast is involved in a merger, acquisition or sale of assets, under
   this policy's protections.
 
 ## How long we keep it
@@ -94,7 +94,7 @@ people you do not want to see your visit.
 - When you delete your account (in the app, Profile → Delete account): your pet photos and vaccine
   cards are deleted from storage, your pets are anonymized, your sign-in links are removed, and
   past visit records stay with the Shop for its business records, no longer linked to you.
-- Backups: deleted data can remain in encrypted backups for up to [backup days] days before it is
+- Backups: deleted data can remain in encrypted backups for up to 30 days before it is
   overwritten.
 - Security and audit logs: kept as long as needed for security and legal purposes.
 
@@ -109,7 +109,7 @@ people you do not want to see your visit.
 - **Stop texts:** reply STOP.
 
 Depending on where you live, you may have more rights under local law. Write to
-[contact email]; we will answer within 30 days and will not treat you differently for using
+[support@wagcast.com](mailto:support@wagcast.com); we will answer within 30 days and will not treat you differently for using
 your rights.
 
 ## Google user data
@@ -117,7 +117,7 @@ your rights.
 Our use of information received from Google APIs follows the
 [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy),
 including the Limited Use requirements. We use Google data only to sign you in and fill in your
-profile, we never sell it or use it for advertising, and people at [Operator] do not read it except
+profile, we never sell it or use it for advertising, and people at Wagcast do not read it except
 for security, to comply with the law, or with your permission.
 
 ## Security
@@ -129,7 +129,7 @@ will notify you as the law requires.
 
 ## Children
 
-[Brand] is not directed to children under 13, and we do not knowingly collect their personal
+Wagcast is not directed to children under 13, and we do not knowingly collect their personal
 information. If you believe a child gave us information, write to us and we will delete it.
 
 ## Changes
@@ -139,4 +139,4 @@ the app or by message before they take effect.
 
 ## Contact
 
-[Operator] · [contact email] · https://[domain]/privacy
+Wagcast · [support@wagcast.com](mailto:support@wagcast.com) · https://wagcast.com/privacy
