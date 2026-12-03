@@ -5,13 +5,13 @@ policy at `https://wagcast.com/privacy` (needed by Google sign-in Branding and t
 registration). Hosted on Cloudflare Pages, project `wagcast`.
 
 - `index.html`, `style.css`: landing page, edited by hand.
-- `/privacy`: built from `docs/legal/privacy-policy.md` (single source); its leading quote (internal
+- `/privacy`: served from `privacy.html`, built from `docs/legal/privacy-policy.md` (single source); its leading quote (internal
   draft notes) is dropped and the build fails if a `[placeholder]` is left.
-- `_redirects`: Pages redirects.
 
 ## Build and deploy
 
 ```sh
+python3 -m pip install --user markdown                  # needs the markdown package
 python3 site/build.py                                   # writes site/dist (git-ignored)
 npx wrangler pages deploy site/dist --project-name wagcast --branch main
 ```

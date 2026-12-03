@@ -65,10 +65,9 @@ advertising, and we do not use it to train AI models.
 ## Text messages (SMS)
 
 We send text messages for sign-in codes and, with your consent, for booking and visit updates
-(for example "your pet is ready"). Message frequency depends on your appointments. Message and data
+(for example "your pet is ready"). Message frequency varies with your appointments. Message and data
 rates may apply. Reply **STOP** to stop messages and **HELP** for help. Consent to messages is not a
-condition of purchase. We do not share your mobile number or SMS consent with third parties for
-their marketing.
+condition of purchase. No mobile information will be shared with third parties or affiliates for marketing or promotional purposes. Text messaging opt-in data and consent will not be shared with any third parties.
 
 ## Visit tracking links
 
@@ -82,7 +81,7 @@ people you do not want to see your visit.
 - **Service providers** that run parts of the service for us, under contracts that limit their use
   of your data: cloud hosting, database hosting, file storage and network security
   (Cloudflare), text messaging (Twilio), sign-in (Google), error monitoring (Sentry) and email
-  delivery.
+  delivery (except as stated in Text messages (SMS) above).
 - **Legal reasons:** when required by law, or to protect the rights, property or safety of people
   or the service.
 - **Business transfer:** if Wagcast is involved in a merger, acquisition or sale of assets, under
