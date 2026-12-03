@@ -6,8 +6,9 @@ Project facts for this repo. Lab-wide rules live in the owner's global CLAUDE.md
 
 Booking and shop-management SaaS for pet grooming shops in New York, sold to
 many shops. Edge: full transparency for the pet owner (live timeline, photo
-report card, history) over WhatsApp, in English and Spanish. "Grooming" is a
-placeholder brand. Separate product from BeautySpa.
+report card, history) over SMS (WhatsApp later, owner 2026-11-27), in English and
+Spanish. Product name: Wagcast (`wagcast.com`; `wagcast.app` redirects to it).
+"Grooming" is the code name (repo, packages). Separate product from BeautySpa.
 
 ## Stack
 
