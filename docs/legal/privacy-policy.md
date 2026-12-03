@@ -81,7 +81,8 @@ people you do not want to see your visit.
 - **Service providers** that run parts of the service for us, under contracts that limit their use
   of your data: cloud hosting, database hosting, file storage and network security
   (Cloudflare), text messaging (Twilio), sign-in (Google), error monitoring (Sentry) and email
-  delivery (except as stated in Text messages (SMS) above).
+  delivery. Twilio receives your number only to deliver our messages; SMS opt-in data and consent
+  are never shared (see Text messages (SMS) above).
 - **Legal reasons:** when required by law, or to protect the rights, property or safety of people
   or the service.
 - **Business transfer:** if Wagcast is involved in a merger, acquisition or sale of assets, under
