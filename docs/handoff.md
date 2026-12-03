@@ -1,6 +1,6 @@
 # Handoff
 
-Last update: 2026-11-27 · Plan 05 implemented on `feat/mvp-05-visits-media-realtime` (Tasks 1-13 done); two final reviews done, fix wave applied, scoped re-review pending
+Last update: 2026-12-03 · Plan 05 merged to `main`; next is Plan 06
 
 ## Done
 
@@ -20,20 +20,18 @@ Last update: 2026-11-27 · Plan 05 implemented on `feat/mvp-05-visits-media-real
   `/availability`, staff booking/move/cancel/no-show/walk-in, `GET /me/export`, `DELETE /me`. Every task reviewed by
   reviewer-opus; two independent final reviews; one fix wave (lock order, deadlock → 409 CONFLICT).
   Every 04b carry-over from 04a is done except the ones moved below.
-- Plan 05 implemented (`docs/superpowers/plans/2026-11-18-mvp/05-visits-media-realtime.md`, API docs
+- Plan 05 merged to `main` (`docs/superpowers/plans/2026-11-18-mvp/05-visits-media-realtime.md`, API docs
   `docs/api/media.md`, `visits.md`, `tracking.md`): media lifecycle (presigned uploads, purge worker, export links),
   tracking steps and realtime (Redis pub/sub, SSE), check-in, steps, observations, report card, check-out with
   recorded payments (idempotent `client_ref`), day board with per-segment move, signed tracking links and public
   tracking page, owner pet history, ETA recompute worker, kennel overstay worker; the seed adds three past visits
-  with steps, observations, published reports and payments. Every task reviewed by reviewer-opus. Status:
-  implemented; final reviews pending (not merged).
+  with steps, observations, published reports and payments. Every task reviewed by reviewer-opus; two
+  independent final reviews; one fix wave, approved by a scoped re-review (591/591 integration tests, no drift).
 
 ## Next
 
-- Plan 05 close-out: the two independent final reviews are done and their fix wave is applied
-  (`.superpowers/sdd/05-visits-media-realtime/fix-wave.md`); next a scoped re-review, then push, PR, merge to `main`. The SDD ledger with every ruling and deferred minor is
-  `.superpowers/sdd/05-visits-media-realtime/progress.md` (git-ignored); give it to the reviewers.
-- Then Plan 06 → 07 → 08 → 09.
+- Plan 06 (notifications by SMS), then 07 → 08 → 09. The Plan 05 SDD ledger (rulings, deferred minors) is
+  `.superpowers/sdd/05-visits-media-realtime/progress.md` (git-ignored).
 - Integration tests: `pnpm --filter @grooming/api test:int -- <name>` ignores the filter (full run ~7 min).
   Targeted: `cd apps/api && pnpm exec dotenv -e ../../.env -- vitest run --config vitest.int.config.mts <name>`.
   Never run two integration runs at once (shared test DB).
@@ -84,7 +82,10 @@ Last update: 2026-11-27 · Plan 05 implemented on `feat/mvp-05-visits-media-real
   - Plan 08: per-pet cancel, and with it the EMPLOYEE pet-scope revisit (a cancelled `pet_visit` inside a
     non-cancelled appointment is ignored);
   - Plan 08: stored plans whose `duration_min` drifted from their times answer `MALFORMED_PLAN` on a segment move;
-    re-plan them (check-out and the overstay worker now keep kennel `duration_min` in step);
+    re-plan them (check-out and the overstay worker now keep kennel `duration_min` in step); a check-out less
+    than 30 s after the kennel starts rounds `duration_min` to 0 (consider a minimum of 1);
+  - Plan 08: a whole-request check-out replay ignores `pickedUpByName` (a retry that only fixes the name keeps
+    the old one); decide how a pickup-name correction works;
   - Plan 08 UI: a 409 on a step or check-out retry means "refresh and show the current state";
   - Plan 08: the kennel conflict is re-flagged and re-published every worker tick while it lasts; the overstay
     extension publishes a `visit` event, consider event type `segment`;
@@ -100,7 +101,10 @@ Last update: 2026-11-27 · Plan 05 implemented on `feat/mvp-05-visits-media-real
   - test flake class: fixtures seeded from `Date.now()` near local midnight;
   - holds race flake: `CONFLICT` vs `SLOT_TAKEN` under concurrency;
   - workers: a session-level advisory lock instead of holding a pooled connection in an outer transaction;
-  - test gaps: T4 (purge), T6 M4, T7 M4, T9 OWNER check-out, T10 M4, T12 M3.
+  - test gaps: T4 (purge), T6 M4, T7 M4, T9 OWNER check-out, T10 M4, T12 M3; integration test of the 30-min end
+    of the owner and board streams;
+  - ETA worker loads every RECEIVED/IN_PROGRESS visit and filters the day in code; filter by local-day bounds in
+    the query.
 - Plan 06 (from 04b and 04a):
   - consume `appointment.booked` / `appointment.changed` / `appointment.cancelled` outbox rows (payload `{ appointmentId }`);
     the worker must skip deleted customers;
