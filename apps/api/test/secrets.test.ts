@@ -77,3 +77,21 @@ describe("addMissingSecrets with the real generators", () => {
     expect(text).toMatch(/^S3_ACCESS_KEY_ID=[A-Za-z0-9]{20}\nS3_SECRET_ACCESS_KEY=[A-Za-z0-9]{40}\n$/);
   });
 });
+
+describe("defaultGenerators: TRACKING_LINK_SECRET", () => {
+  it("fills a fresh .env with 32 bytes of base64", () => {
+    const { text, added } = addMissingSecrets("A=1\n", defaultGenerators());
+    expect(added).toContain("TRACKING_LINK_SECRET");
+    const line = text.split("\n").find((l) => l.startsWith("TRACKING_LINK_SECRET="));
+    expect(line).toBeDefined();
+    const value = line!.slice("TRACKING_LINK_SECRET=".length);
+    expect(value).toMatch(/^[A-Za-z0-9+/]+={0,2}$/);
+    expect(Buffer.from(value, "base64")).toHaveLength(32);
+  });
+
+  it("keeps an existing value", () => {
+    const { text, added } = addMissingSecrets("TRACKING_LINK_SECRET=keepme\n", defaultGenerators());
+    expect(added).not.toContain("TRACKING_LINK_SECRET");
+    expect(text).toContain("TRACKING_LINK_SECRET=keepme\n");
+  });
+});

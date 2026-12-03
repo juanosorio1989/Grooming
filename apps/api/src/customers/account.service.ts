@@ -5,6 +5,8 @@ import { AuditService } from "../audit/audit.service.js";
 import { APPOINTMENT_VIEW_INCLUDE, appointmentStartsAt, toAppointmentView } from "../booking/appointment-view.js";
 import { AppointmentsService } from "../booking/appointments.service.js";
 import { HoldReleaseService } from "../booking/hold-release.service.js";
+import { MEDIA_PURGE_EVENT } from "../media/media-purge.worker.js";
+import { StorageService } from "../media/storage.service.js";
 import { PET_AUDIT_PII_KEYS, PetsService, withVaccines } from "../pets/pets.service.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { RateLimitService } from "../rate-limit/rate-limit.service.js";
@@ -15,7 +17,8 @@ import { CUSTOMER_AUDIT_PII_KEYS } from "./customers.service.js";
 /** `GET /me/export` per customer: 5 per hour. */
 const EXPORT_PER_CUSTOMER = [5, 3600] as const;
 
-export const MEDIA_PURGE_EVENT = "media.purge";
+/** Re-exported for callers that imported it from here (it now lives with the worker that consumes it). */
+export { MEDIA_PURGE_EVENT };
 export const ACCOUNT_DELETED_REASON = "ACCOUNT_DELETED";
 export const DELETED_PET_NAME = "Deleted pet";
 
@@ -39,12 +42,15 @@ export class AccountService {
     private readonly pets: PetsService,
     private readonly appointments: AppointmentsService,
     private readonly release: HoldReleaseService,
+    private readonly storage: StorageService,
   ) {}
 
   /**
    * Deleted customer 401 first, then the rate limit (`me:export:<customerId>`, 5 per hour).
    * Every pet with vaccines (removed ones too, with `deletedAt`); bookings only (holds and released holds are left out);
-   * media rows of every pet of the customer, without links. Never private notes or
+   * READY media rows of every pet of the customer, each with a presigned GET `url`
+   * (600 s, `urlExpiresAt`); PENDING uploads and visit photos (BEFORE, AFTER, STEP)
+   * of a visit whose report is not published are left out. Never private notes or
    * provider subjects.
    */
   async export(p: AccessClaims): Promise<MeExport> {
@@ -76,11 +82,18 @@ export class AccountService {
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       }),
       this.prisma.media.findMany({
-        where: { organizationId: orgId, pet: { customerId: p.sub } },
-        select: { id: true, kind: true, petId: true, createdAt: true },
+        // Same rule as `GET /media/:id/url` for owners: visit photos only once the report is published.
+        where: {
+          organizationId: orgId,
+          status: "READY",
+          pet: { customerId: p.sub },
+          OR: [{ visitId: null }, { visit: { reportPublishedAt: { not: null } } }],
+        },
+        select: { id: true, kind: true, petId: true, visitId: true, objectKey: true, createdAt: true },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       }),
     ]);
+    const mediaLinks = await Promise.all(media.map((m) => this.storage.presignGet(m.objectKey)));
 
     return {
       exportedAt: new Date().toISOString(),
@@ -97,20 +110,34 @@ export class AccountService {
       consents: consents.map((c) => ({ channel: c.channel, granted: c.granted, source: c.source, changedAt: c.changedAt.toISOString() })),
       pets: pets.map((row) => ({ ...this.pets.view(row), deletedAt: row.deletedAt?.toISOString() ?? null })),
       appointments: appointments.map(toAppointmentView),
-      media: media.map((m) => ({ id: m.id, kind: m.kind, petId: m.petId, createdAt: m.createdAt.toISOString() })),
+      media: media.map((m, i) => ({
+        id: m.id,
+        kind: m.kind,
+        petId: m.petId,
+        visitId: m.visitId,
+        createdAt: m.createdAt.toISOString(),
+        url: mediaLinks[i]!.url,
+        urlExpiresAt: mediaLinks[i]!.expiresAt.toISOString(),
+      })),
     };
   }
 
   /**
-   * `DELETE /me`, one transaction. Lock order: customer `FOR UPDATE` → pets → appointments
-   * (the order every write on this branch follows). Deleted customer → 401.
+   * `DELETE /me`, one transaction. Lock order: customer `FOR UPDATE` → pets (id order) →
+   * appointments and their visits (locked by the updates below). Customer writes (holds,
+   * bookings, identities) take the customer lock first, so they serialize with this. Visit
+   * writes (check-in: appointment → visits → pet_vaccine → pet) and vaccine updates
+   * (pet → pet_vaccine) take some of these rows in another order, so a race with them can
+   * deadlock: Postgres aborts one transaction (`40P01`), which answers 409 `CONFLICT`
+   * (`isTxConflict`) and the client retries. Deleted customer → 401.
    *
    * 1. Not-yet-started appointments of the customer: HELD → released (`HOLD_RELEASED`, by
    *    CUSTOMER; no outbox row), BOOKED → `cancelInTx` with reason `ACCOUNT_DELETED`.
    *    IN_SHOP, started and finished appointments are untouched.
    *    The cancellations write no `appointment.cancelled` outbox row (nobody is left to notify).
    *    Every appointment of the customer: `notes` cleared; `pending_pet` keeps only `ref` and
-   *    `species` (the CHECK needs it non-null while `pet_id` is null).
+   *    `species` (the CHECK needs it non-null while `pet_id` is null); `pet_visit.picked_up_by_name`
+   *    nulled (`picked_up_at` stays).
    * 2. Pets: PET_PHOTO / VACCINE_CARD media → one `media.purge` outbox row with their keys,
    *    photo links nulled, pet PII keys stripped from their `pet` / `pet_vaccine` audit rows,
    *    vaccines deleted, those media rows deleted. Every pet anonymized; live pets get
@@ -145,6 +172,11 @@ export class AccountService {
         UPDATE pet_visit SET pending_pet = pending_pet - ${[...PENDING_PET_PII_KEYS]}::text[]
         WHERE organization_id = ${orgId}::uuid AND jsonb_typeof(pending_pet) = 'object'
           AND appointment_id IN (SELECT id FROM appointment WHERE organization_id = ${orgId}::uuid AND customer_id = ${customerId}::uuid)`;
+      // The pickup person's name is the owner's PII too; the pickup time stays for the shop.
+      await tx.petVisit.updateMany({
+        where: { organizationId: orgId, pickedUpByName: { not: null }, appointment: { organizationId: orgId, customerId } },
+        data: { pickedUpByName: null },
+      });
 
       if (petIds.length > 0) await this.anonymizePets(tx, orgId, petIds, now);
 

@@ -73,7 +73,7 @@ describe("tenancy and flexible columns", () => {
       WHERE table_schema = 'public' AND column_name = 'organization_id' AND is_nullable = 'NO'
         AND table_name IN ('resource', 'appointment_segment', 'working_hours', 'time_off', 'notification_consent',
           'pet', 'pet_vaccine', 'media', 'service_price', 'pet_visit', 'pet_visit_service', 'visit_step',
-          'visit_observation', 'visit_report', 'payment_record')
+          'visit_observation', 'visit_report', 'payment_record', 'visit_write')
       ORDER BY table_name`;
     expect(rows.map((r) => r.table_name)).toEqual([
       "appointment_segment",
@@ -90,6 +90,7 @@ describe("tenancy and flexible columns", () => {
       "visit_observation",
       "visit_report",
       "visit_step",
+      "visit_write",
       "working_hours",
     ]);
   });
@@ -237,5 +238,28 @@ describe("appointment hold expiry", () => {
   it("accepts a HELD appointment with an expiry and a BOOKED one without", async () => {
     expect(await insertAppointment("HELD", new Date(Date.now() + 60_000))).toBe(1);
     expect(await insertAppointment("BOOKED", null)).toBe(1);
+  });
+});
+
+describe("visit_write idempotency log", () => {
+  /** Raw insert so the database, not Prisma, rejects the row. */
+  const insertWrite = (petVisitId: string, clientRef: string) =>
+    prisma.$executeRaw`
+      INSERT INTO visit_write (organization_id, client_ref, pet_visit_id)
+      VALUES (${f.orgId}::uuid, ${clientRef}, ${petVisitId}::uuid)`;
+
+  it("rejects two rows with the same (organization_id, client_ref) (23505)", async () => {
+    const visit = await createPetVisit(prisma, f);
+    expect(await insertWrite(visit.id, "ref-1")).toBe(1);
+    expect(await rejectionCode(insertWrite(visit.id, "ref-1"))).toBe("23505");
+  });
+
+  it("deleting the pet_visit cascades its visit_write rows", async () => {
+    const visit = await createPetVisit(prisma, f);
+    await insertWrite(visit.id, "ref-1");
+    await insertWrite(visit.id, "ref-2");
+    await prisma.$executeRaw`DELETE FROM pet_visit WHERE id = ${visit.id}::uuid`;
+    const [row] = await prisma.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM visit_write`;
+    expect(row?.n).toBe(0);
   });
 });

@@ -8,6 +8,7 @@ Pure helpers for visit/appointment statuses and the grooming step state machine.
 - `canTransitionVisit`, `canTransitionAppointment`, `appointmentStatusAfterVisits`; `buildInitialSteps`, `visitStatusFromSteps`, `applyStepAction` (pure, never mutates), `validateSteps`
 - `estimateReady`, `ownerPageEtaChanged`, `shouldNotifyEtaChange`, `PlannedStage`, `IN_PROGRESS_MIN_REMAINING_MIN` (5), `OWNER_PAGE_ETA_STEP_MIN` (5), `ETA_NOTIFY_MIN_INTERVAL_MIN` (60)
 - `effectiveOccurredAt`, `OCCURRED_AT_MAX_AGE_MS` (12 h), `OCCURRED_AT_MAX_SKEW_MS` (2 min)
+- `plannedStages`, `workStagesOf`, `SegmentLike`; `checkVaccines`, `VaccineType`, `VaccineRecord`, `VaccineCheck`
 
 `appointmentStatusAfterVisits` may move BOOKED straight to COMPLETED (BOOKED → IN_SHOP → COMPLETED in one call); the API writes the returned status directly (not through `canTransitionAppointment`).
 
@@ -27,3 +28,14 @@ Pure helpers for visit/appointment statuses and the grooming step state machine.
 - `ownerPageEtaChanged(prev, next)`: true when `prev` is null or the ETA moved by 5 min or more.
 - `shouldNotifyEtaChange`: true when `|next - baselineEta| >= thresholdMin` and (never notified or 60 min since `lastNotifiedAt`).
 - Baseline rule: the caller passes `baselineEta` as the last notified ETA, or the booked `estimated_ready_at` when none was sent.
+
+## Planned stages
+
+- `plannedStages(segments)` returns one `PlannedStage` per work stage in `WORK_STAGE_ORDER`; `KENNEL` segments are ignored; two segments of one stage throw `Error("DUPLICATE_STAGE")`.
+- `workStagesOf(segments)` returns the stages present, in order, as input for `buildInitialSteps`.
+
+## Vaccines
+
+- `checkVaccines(required, records, onDate)` returns `{ ok, missing, expired, unverified }`.
+- Per required type: no record is `missing`; every record expiring before `onDate` is `expired`; only unverified valid records is `unverified`. A record expiring on `onDate` is valid. `ok` means all three lists are empty.
+- Dates must match `YYYY-MM-DD` (callers pass e.g. `toISOString().slice(0, 10)` of a Prisma `@db.Date`); `onDate` or any `expiresOn` in another format throws `Error("INVALID_DATE")`. Duplicate required types are collapsed (first-seen order).

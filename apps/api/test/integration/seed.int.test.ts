@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { LocationSettingsSchema } from "@grooming/contracts";
+import { validateSteps, type Step } from "@grooming/tracking";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { runSeed } from "../../prisma/seed.js";
 import { createTestClient, truncateAll } from "./helpers.js";
@@ -59,5 +60,55 @@ describe("development seed", () => {
     for (const s of segments) {
       expect(s.staffUser?.employeeProfile?.skills).toContain(s.service?.requiredSkill);
     }
+  });
+
+  it("seeds picked-up visits with valid timelines, published reports and payments", async () => {
+    await runSeed(prisma);
+    const reports = await prisma.visitReport.findMany({ where: { publishedAt: { not: null } } });
+    expect(reports.length).toBeGreaterThanOrEqual(3);
+    for (const r of reports) {
+      expect(r.summaryNote).toBeTruthy();
+      expect(r.recommendations).toBeTruthy();
+      expect(r.nextVisitWeeks).toBeGreaterThan(0);
+    }
+    const visits = await prisma.petVisit.findMany({
+      where: { status: "PICKED_UP" },
+      include: { steps: { orderBy: { sort: "asc" } }, appointment: { include: { paymentRecords: true } }, observations: true },
+    });
+    expect(visits.length).toBeGreaterThanOrEqual(3);
+    for (const v of visits) {
+      expect(v.appointment.status).toBe("COMPLETED");
+      expect(v.steps.map((x) => x.sort)).toEqual(v.steps.map((_, i) => i));
+      const steps: Step[] = v.steps.map((x) => ({
+        stage: x.stage,
+        sort: x.sort,
+        status: x.status,
+        startedAt: x.startedAt?.getTime() ?? null,
+        finishedAt: x.finishedAt?.getTime() ?? null,
+        performedBy: x.performedByStaffId,
+        recordedBy: x.recordedByStaffId,
+      }));
+      expect(validateSteps(steps)).toBeNull();
+      expect(v.observations.length).toBeGreaterThanOrEqual(1);
+      expect(v.appointment.paymentRecords).toHaveLength(1);
+      expect(v.appointment.paymentRecords[0]?.amountCents).toBe(v.priceCentsFinal);
+      expect(v.appointment.paymentRecords[0]?.clientRef).toBeTruthy();
+    }
+    expect(await prisma.media.count()).toBe(0);
+  });
+
+  it("adds nothing on a second run", async () => {
+    await runSeed(prisma);
+    const count = async () => [
+      await prisma.appointment.count(),
+      await prisma.petVisit.count(),
+      await prisma.visitStep.count(),
+      await prisma.visitObservation.count(),
+      await prisma.visitReport.count(),
+      await prisma.paymentRecord.count(),
+    ];
+    const before = await count();
+    await runSeed(prisma);
+    expect(await count()).toEqual(before);
   });
 });

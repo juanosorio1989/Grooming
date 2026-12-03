@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, type HttpException } from "@nestjs/common";
-import type { AvailabilityError, PetPlan, PlanRejection, Slot } from "@grooming/availability";
+import { WORK_STAGE_ORDER, type AvailabilityError, type PetPlan, type PlannedSegment, type PlanRejection, type SegmentStage, type Slot } from "@grooming/availability";
 import type { PetPlanView, SlotView } from "@grooming/contracts";
 
 /** How a pet is labeled in views: the saved pet's id or the inline `ref`. The engine pet id is that same value. */
@@ -45,6 +45,65 @@ export function slotFromView(view: SlotView, labels: Map<string, PetLabel>): Slo
         })),
       };
     }),
+  };
+}
+
+/**
+ * One stored `appointment_segment` row in engine terms. `petId` is the visit's pet (the engine pet
+ * id); `serviceIds` are the pet's requested services of that stage, in request order (the stored
+ * row keeps a service id only for single-service stages).
+ */
+export interface SegmentRow {
+  petId: string;
+  stage: SegmentStage;
+  serviceIds: string[];
+  staffUserId: string | null;
+  resourceId: string | null;
+  startsAt: Date;
+  endsAt: Date;
+  blockEndsAt: Date;
+  durationMin: number;
+  priceCents: number;
+}
+
+/**
+ * Engine Slot rebuilt from an appointment's stored segments (same labels as fromAppointment).
+ * Pets follow the label order (visit position); each pet's work segments are in stage order, then
+ * its KENNEL segment in drop-off mode. A wait-mode KENNEL segment (added at check-in) is not part
+ * of the engine plan and is left out. `start` = `dropOffAt` in drop-off mode, else the earliest
+ * work start; `readyAt` = the latest work end; pet price = sum of its work segment prices.
+ * Throws (programming error) on a segment whose pet is not labeled, or drop-off without `dropOffAt`.
+ */
+export function slotFromSegments(appt: { bookingMode: Slot["bookingMode"]; dropOffAt: Date | null }, segments: SegmentRow[], labels: Map<string, PetLabel>): Slot {
+  const unknown = segments.find((s) => !labels.has(s.petId));
+  if (unknown) throw new Error(`slotFromSegments: segment of unlabeled pet ${unknown.petId}`);
+  const dropOff = appt.bookingMode === "DROP_OFF";
+  if (dropOff && appt.dropOffAt === null) throw new Error("slotFromSegments: drop-off appointment without dropOffAt");
+  const toPlanned = (s: SegmentRow): PlannedSegment => ({
+    petId: s.petId,
+    stage: s.stage,
+    serviceIds: s.serviceIds,
+    employeeId: s.staffUserId,
+    resourceId: s.resourceId,
+    start: s.startsAt.getTime(),
+    end: s.endsAt.getTime(),
+    blockEnd: s.blockEndsAt.getTime(),
+    durationMin: s.durationMin,
+    priceCents: s.priceCents,
+  });
+  const order = (stage: SegmentStage) => WORK_STAGE_ORDER.indexOf(stage as (typeof WORK_STAGE_ORDER)[number]);
+  const pets = [...labels.keys()].map((petId): PetPlan => {
+    const own = segments.filter((s) => s.petId === petId);
+    const work = own.filter((s) => s.stage !== "KENNEL").sort((a, b) => order(a.stage) - order(b.stage));
+    const kennel = dropOff ? own.filter((s) => s.stage === "KENNEL").slice(0, 1) : [];
+    return { petId, priceCents: work.reduce((n, s) => n + s.priceCents, 0), segments: [...work, ...kennel].map(toPlanned) };
+  });
+  const work = pets.flatMap((p) => p.segments.filter((s) => s.stage !== "KENNEL"));
+  return {
+    start: dropOff ? appt.dropOffAt!.getTime() : Math.min(...work.map((s) => s.start)),
+    readyAt: Math.max(...work.map((s) => s.end)),
+    bookingMode: appt.bookingMode,
+    pets,
   };
 }
 

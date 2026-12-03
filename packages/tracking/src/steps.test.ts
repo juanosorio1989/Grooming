@@ -182,6 +182,49 @@ describe("steps", () => {
     expect(validateSteps(b.steps)).toBeNull();
   });
 
+  describe("step path carry-overs", () => {
+    const code = (steps: Step[], a: StepAction) => {
+      const r = applyStepAction(steps, a, ctx({ at: m(50) }));
+      return r.ok ? "ok" : r.code;
+    };
+    const afterBath = run(base, { type: "START", stage: "BATH" }, ctx({ at: m(5) }));
+    const afterGroom = run(afterBath.steps, { type: "START", stage: "GROOM" }, ctx({ at: m(10) }));
+
+    it("SKIP on a DONE step conflicts", () => {
+      expect(get(afterGroom.steps, "BATH").status).toBe("DONE");
+      expect(code(afterGroom.steps, { type: "SKIP", stage: "BATH" })).toBe("STEP_CONFLICT");
+    });
+
+    it("SKIP on a SKIPPED step conflicts", () => {
+      const skipped = run(base, { type: "SKIP", stage: "BATH" }, ctx({ at: m(5) }));
+      expect(get(skipped.steps, "BATH").status).toBe("SKIPPED");
+      expect(code(skipped.steps, { type: "SKIP", stage: "BATH" })).toBe("STEP_CONFLICT");
+    });
+
+    it("START on a stage with no step conflicts", () => {
+      const bathOnly = buildInitialSteps({ stages: ["BATH"], at: T0, actor: "rec" });
+      expect(code(bathOnly, { type: "START", stage: "GROOM" })).toBe("STEP_CONFLICT");
+    });
+
+    it("READY with nothing open and every work step DONE changes only READY", () => {
+      const settled = afterGroom.steps.map((s) =>
+        s.stage === "GROOM" ? { ...s, status: "DONE" as const, finishedAt: m(15) } : s,
+      );
+      expect(validateSteps(settled)).toBeNull();
+      const r = run(settled, { type: "READY" }, ctx({ at: m(20) }));
+      for (const s of r.steps) {
+        if (s.stage !== "READY") expect(s).toEqual(get(settled, s.stage));
+      }
+      expect(get(r.steps, "READY")).toMatchObject({ status: "DONE", startedAt: m(20), finishedAt: m(20) });
+      expect(r.visitStatus).toBe("READY");
+    });
+
+    it("READY when READY is already DONE conflicts", () => {
+      const ready = run(afterGroom.steps, { type: "READY" }, ctx({ at: m(20) }));
+      expect(code(ready.steps, { type: "READY" })).toBe("STEP_CONFLICT");
+    });
+  });
+
   it("validateSteps", () => {
     expect(validateSteps(base)).toBeNull();
     const patch = (stage: string, p: Partial<Step>) =>

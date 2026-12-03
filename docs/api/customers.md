@@ -37,24 +37,31 @@ rate limit `me:export:<customerId>` 5 per hour (`429 RATE_LIMITED`).
 granted, source, changedAt }], pets: (PetView & { deletedAt })[] (every pet of the customer, removed ones too,
 with vaccines and decrypted medical notes; `deletedAt` is null for a live pet and the ISO instant of removal
 otherwise, because visits and media can still point to a removed pet),
-appointments: AppointmentView[] (bookings only, never holds), media: [{ id, kind, petId, createdAt }] }`.
-Media covers every pet of the customer (also removed ones) and has no download links yet (Plan 05).
+appointments: AppointmentView[] (bookings only, never holds), media: [{ id, kind, petId, visitId, createdAt,
+url, urlExpiresAt }] }`.
+Media covers every pet of the customer (also removed ones), `READY` rows only (`PENDING` uploads are
+left out). Visit photos (`BEFORE`, `AFTER`, `STEP`) follow the owner rule of `GET /media/:id/url`:
+only once the visit's report is published. `url` is a presigned GET valid 600 s (`urlExpiresAt`).
 Never includes staff-only private notes or the Google `sub`.
 
 ## Account deletion (`DELETE /me`)
 
 Irreversible, one transaction (`apps/api/src/customers/account.service.ts`). Lock order: customer
-`FOR UPDATE`, then pets, then appointments (the order every booking write follows).
+`FOR UPDATE`, then pets, then appointments and their visits (booking writes also lock the customer
+first). Visit writes (check-in locks appointment → visits → vaccines → pet) and vaccine updates
+(pet → vaccine) take some of these rows in another order, so a race with them can deadlock:
+Postgres aborts one side and it answers `409 CONFLICT`; the client retries.
 
 1. Not-yet-started appointments (`appointmentStartsAt` after now): `HELD` ones are released
    (`HOLD_RELEASED`, by `CUSTOMER`, no outbox row); `BOOKED` ones are cancelled like any cancel
    (reason `ACCOUNT_DELETED`, `occupies = false`, visits `CANCELLED`), with no `appointment.cancelled`
    outbox row (nobody is left to notify). `IN_SHOP`, started and finished appointments are untouched.
    On every appointment of the customer `notes` is cleared and `pending_pet` keeps only `ref` and
-   `species` (`name`, `breed`, `breedCode`, `weightG` removed; the column stays non-null for the CHECK).
+   `species` (`name`, `breed`, `breedCode`, `weightG` removed; the column stays non-null for the CHECK),
+   and each visit's `picked_up_by_name` is nulled (`picked_up_at` stays).
 2. Pets: the `PET_PHOTO` and `VACCINE_CARD` media rows are deleted (after nulling `photoMediaId` and
    deleting the vaccines), with one outbox `media.purge { objectKeys }` when there were any; the
-   Plan 05 worker deletes the files. `BEFORE`, `AFTER` and `STEP` media stay. Before the vaccines go,
+   [media purge worker](media.md#purge-worker) deletes the files. `BEFORE`, `AFTER` and `STEP` media stay. Before the vaccines go,
    the keys `name`, `breed`, `breedCode`, `birthDate`, `behaviorNotes`, `vetName`, `vetPhone`,
    `allergies`, `temperament`, `medicalNotes` are stripped from the audit rows with `entity = pet`
    for these pets (`pet.create|update|delete|merge`) and `entity = pet_vaccine` for their vaccines

@@ -58,6 +58,10 @@ jobs:
       REDIS_URL: redis://localhost:6379
       REDIS_URL_TEST: redis://localhost:6379/1
       WEB_ORIGIN: http://localhost:3000
+      # Throwaway keys for the job-local SeaweedFS (not secrets; it only lives for this job).
+      S3_ENDPOINT: http://localhost:9010
+      S3_ACCESS_KEY_ID: ciaccesskey0000000000
+      S3_SECRET_ACCESS_KEY: cisecretkey00000000000000000000000000000
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -72,5 +76,10 @@ jobs:
           PGPASSWORD: grooming
       - run: pnpm turbo run build --filter=@grooming/api...
       - run: pnpm --filter @grooming/api db:deploy
+      # s3-init is a one-shot container: `up --wait` reports its exit as a failure, so it goes through `run`.
+      - name: Start SeaweedFS (S3)
+        run: |
+          docker compose up -d --wait s3
+          docker compose run --rm s3-init
       - run: pnpm --filter @grooming/api test:int
       - run: pnpm --filter @grooming/api db:drift

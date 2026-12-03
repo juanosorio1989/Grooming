@@ -2,12 +2,14 @@
  * Idempotent development seed: one organization, one location (America/New_York)
  * with hours and the grooming settings defaults, the station and kennel
  * resources, the service catalog and price matrix, staff, customers with pets
- * and vaccines, and three completed past visits with reports. Safe to run
+ * and vaccines, and three completed past visits (steps, observations, published
+ * reports, payment records; no media). Safe to run
  * repeatedly (finds by natural keys, creates what is missing). Each run resets
  * `location.settings`, the price matrix and working hours to the values here.
  * Staff get no passwords; medical notes are not seeded (no encryption key).
  * Run: pnpm --filter @grooming/api db:seed (uses DATABASE_URL).
  */
+import { createHash } from "node:crypto";
 import { type CoatType, type Prisma, PrismaClient, type ResourceKind, type SizeClass } from "@prisma/client";
 import { LocationSettingsSchema, PriceMatrixSchema, type PriceMatrix } from "@grooming/contracts";
 import { sizeClassFromWeight } from "@grooming/pricing";
@@ -58,6 +60,14 @@ export interface SeedSummary {
 
 const GRAMS_PER_LB = 453.59237;
 const DAY_MS = 86_400_000;
+/** Deterministic uuid-shaped key (v5 layout) so a re-run finds the same payment_record.client_ref. */
+const seedUuid = (name: string): string => {
+  const h = createHash("sha1").update(`grooming-seed:${name}`).digest();
+  h[6] = (h[6]! & 0x0f) | 0x50;
+  h[8] = (h[8]! & 0x3f) | 0x80;
+  const x = h.subarray(0, 16).toString("hex");
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20, 32)}`;
+};
 const time = (hhmm: string) => new Date(`1970-01-01T${hhmm}:00.000Z`);
 
 
@@ -434,6 +444,17 @@ async function seedVisits(
     }
     await tx.visitReport.create({
       data: { organizationId: orgId, petVisitId: visit.id, ...v.report, publishedAt: pickedUpAt },
+    });
+    await tx.paymentRecord.create({
+      data: {
+        organizationId: orgId,
+        appointmentId: appointment.id,
+        amountCents: total,
+        method: v.paymentMethod,
+        recordedByStaffId: receptionId,
+        recordedAt: pickedUpAt,
+        clientRef: seedUuid(`${v.key}:payment`),
+      },
     });
   }
 }

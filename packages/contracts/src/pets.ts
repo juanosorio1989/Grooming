@@ -37,7 +37,11 @@ const PetInputBase = z.object({
 export const PetInputSchema = PetInputBase.strict();
 export type PetInput = z.infer<typeof PetInputSchema>;
 
-export const PetPatchSchema = PetInputBase.partial().strict();
+/**
+ * `photoMediaId`: a READY `PET_PHOTO` of this pet (else 400 `MEDIA_INVALID`); `null` clears the link.
+ * Patch only: a pet that does not exist yet has no photo to point to. The old media stays (history).
+ */
+export const PetPatchSchema = PetInputBase.extend({ photoMediaId: IdSchema.nullable().optional() }).partial().strict();
 export type PetPatch = z.infer<typeof PetPatchSchema>;
 
 export const StaffPetCreateSchema = PetInputBase.extend({ customerId: IdSchema }).strict();
@@ -48,7 +52,10 @@ export const StaffPetQuerySchema = z
   .strict();
 export type StaffPetQuery = z.infer<typeof StaffPetQuerySchema>;
 
-export const VaccineInputSchema = z.object({ type: VaccineTypeSchema, expiresOn: IsoDateSchema }).strict();
+/** `cardMediaId`: a READY `VACCINE_CARD` of this pet (else 400 `MEDIA_INVALID`); `null` clears the link. */
+export const VaccineInputSchema = z
+  .object({ type: VaccineTypeSchema, expiresOn: IsoDateSchema, cardMediaId: IdSchema.nullable().optional() })
+  .strict();
 export type VaccineInput = z.infer<typeof VaccineInputSchema>;
 
 export const VaccinePatchSchema = VaccineInputSchema.partial().strict();

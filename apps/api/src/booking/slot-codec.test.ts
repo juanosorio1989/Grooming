@@ -1,7 +1,7 @@
 import { ConflictException, BadRequestException } from "@nestjs/common";
 import type { Slot } from "@grooming/availability";
 import { describe, expect, it } from "vitest";
-import { slotFromView, toSlotView, verdictError, type PetLabel } from "./slot-codec.js";
+import { slotFromSegments, slotFromView, toSlotView, verdictError, type PetLabel, type SegmentRow } from "./slot-codec.js";
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-12-01T13:00:00.000Z");
@@ -68,5 +68,64 @@ describe("slot codec", () => {
     const bad = verdictError("MALFORMED_PLAN");
     expect(bad.getStatus()).toBe(400);
     expect(bad.getResponse()).toMatchObject({ code: "VALIDATION_FAILED", message: "MALFORMED_PLAN" });
+  });
+});
+
+describe("slotFromSegments", () => {
+  const SVC2 = "0194b2a0-0000-7000-8000-0000000000b2";
+  const row = (petId: string, stage: SegmentRow["stage"], fromMin: number, toMin: number, extra: Partial<SegmentRow> = {}): SegmentRow => ({
+    petId,
+    stage,
+    serviceIds: stage === "KENNEL" ? [] : [SVC],
+    staffUserId: stage === "KENNEL" ? null : EMP,
+    resourceId: stage === "KENNEL" ? K1 : null,
+    startsAt: new Date(T0 + fromMin * MIN),
+    endsAt: new Date(T0 + toMin * MIN),
+    blockEndsAt: new Date(T0 + toMin * MIN),
+    durationMin: toMin - fromMin,
+    priceCents: stage === "KENNEL" ? 0 : 1000,
+    ...extra,
+  });
+
+  it("drop-off: pets in label order, work segments in stage order, the kennel last; start = dropOffAt, readyAt = last work end", () => {
+    const two = new Map<string, PetLabel>([
+      [PET, { petId: PET }],
+      ["p2", { petId: "p2" }],
+    ]);
+    const slot = slotFromSegments(
+      { bookingMode: "DROP_OFF", dropOffAt: new Date(T0) },
+      [
+        row("p2", "BATH", 20, 80),
+        row(PET, "KENNEL", 0, 200),
+        row(PET, "GROOM", 70, 140, { serviceIds: [SVC2], priceCents: 3000 }),
+        row(PET, "BATH", 10, 70),
+      ],
+      two,
+    );
+    expect(slot.start).toBe(T0);
+    expect(slot.readyAt).toBe(T0 + 140 * MIN);
+    expect(slot.bookingMode).toBe("DROP_OFF");
+    expect(slot.pets.map((p) => p.petId)).toEqual([PET, "p2"]);
+    expect(slot.pets[0]?.segments.map((s) => s.stage)).toEqual(["BATH", "GROOM", "KENNEL"]);
+    expect(slot.pets[0]?.priceCents).toBe(4000);
+    expect(slot.pets[0]?.segments[1]).toEqual({
+      petId: PET, stage: "GROOM", serviceIds: [SVC2], employeeId: EMP, resourceId: null,
+      start: T0 + 70 * MIN, end: T0 + 140 * MIN, blockEnd: T0 + 140 * MIN, durationMin: 70, priceCents: 3000,
+    });
+  });
+
+  it("wait mode: a check-in kennel segment is not part of the plan; start = earliest work start", () => {
+    const slot = slotFromSegments(
+      { bookingMode: "WAIT", dropOffAt: null },
+      [row(PET, "GROOM", 70, 140), row(PET, "BATH", 10, 70), row(PET, "KENNEL", 5, 200)],
+      new Map([[PET, { petId: PET }]]),
+    );
+    expect(slot.start).toBe(T0 + 10 * MIN);
+    expect(slot.pets[0]?.segments.map((s) => s.stage)).toEqual(["BATH", "GROOM"]);
+  });
+
+  it("a segment of a pet missing from the labels, or drop-off without dropOffAt, throws", () => {
+    expect(() => slotFromSegments({ bookingMode: "WAIT", dropOffAt: null }, [row("other", "BATH", 0, 60)], new Map([[PET, { petId: PET }]]))).toThrow();
+    expect(() => slotFromSegments({ bookingMode: "DROP_OFF", dropOffAt: null }, [row(PET, "BATH", 0, 60)], new Map([[PET, { petId: PET }]]))).toThrow();
   });
 });

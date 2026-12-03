@@ -13,7 +13,18 @@ const base: Record<string, string> = {
   DEFAULT_ORG_SLUG: "demo-salon",
   JWT_PRIVATE_KEY_B64: jwtKey,
   DATA_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+  TRACKING_LINK_SECRET: randomBytes(32).toString("base64"),
+  S3_ENDPOINT: "http://localhost:9010",
+  S3_ACCESS_KEY_ID: "test-access-key",
+  S3_SECRET_ACCESS_KEY: "test-secret-key",
 };
+
+/** `base` without one key. */
+function without(key: string): Record<string, string> {
+  const rest = { ...base };
+  delete rest[key];
+  return rest;
+}
 
 function errorOf(fn: () => unknown): string {
   try {
@@ -185,5 +196,71 @@ describe("loadEnv", () => {
 
   it("testEnv turns the hold sweeper off", () => {
     expect(testEnv().HOLD_SWEEPER_INTERVAL_MS).toBe(0);
+  });
+
+  it("TRACKING_LINK_SECRET missing names it", () => {
+    expect(errorOf(() => loadEnv(without("TRACKING_LINK_SECRET")))).toBe("Invalid environment: TRACKING_LINK_SECRET");
+  });
+
+  it("a 16-byte TRACKING_LINK_SECRET names it", () => {
+    expect(errorOf(() => loadEnv({ ...base, TRACKING_LINK_SECRET: randomBytes(16).toString("base64") }))).toBe(
+      "Invalid environment: TRACKING_LINK_SECRET",
+    );
+  });
+
+  it.each(["ETA_WORKER_INTERVAL_MS", "KENNEL_OVERSTAY_INTERVAL_MS", "MEDIA_PURGE_INTERVAL_MS"] as const)(
+    "%s follows the HOLD_SWEEPER_INTERVAL_MS rule (0 = off, int, max 2147483647)",
+    (key) => {
+      expect(loadEnv({ ...base, [key]: "0" })[key]).toBe(0);
+      expect(loadEnv({ ...base, [key]: "1500" })[key]).toBe(1500);
+      for (const bad of ["-1", "1.5", "2147483648"]) {
+        expect(errorOf(() => loadEnv({ ...base, [key]: bad }))).toBe(`Invalid environment: ${key}`);
+      }
+    },
+  );
+
+  it("worker intervals default to ETA 300000, kennel overstay 300000, media purge 60000", () => {
+    const env = loadEnv(base);
+    expect(env.ETA_WORKER_INTERVAL_MS).toBe(300000);
+    expect(env.KENNEL_OVERSTAY_INTERVAL_MS).toBe(300000);
+    expect(env.MEDIA_PURGE_INTERVAL_MS).toBe(60000);
+  });
+
+  it("S3 defaults: region auto, bucket pet-media, path style on", () => {
+    const env = loadEnv(base);
+    expect(env.S3_REGION).toBe("auto");
+    expect(env.S3_BUCKET).toBe("pet-media");
+    expect(env.S3_FORCE_PATH_STYLE).toBe(true);
+    expect(loadEnv({ ...base, S3_FORCE_PATH_STYLE: "false" }).S3_FORCE_PATH_STYLE).toBe(false);
+  });
+
+  it("S3_ENDPOINT must be a URL", () => {
+    expect(loadEnv({ ...base, S3_ENDPOINT: "http://localhost:9010" }).S3_ENDPOINT).toBe("http://localhost:9010");
+    expect(errorOf(() => loadEnv({ ...base, S3_ENDPOINT: "not a url" }))).toBe("Invalid environment: S3_ENDPOINT");
+  });
+
+  it("S3_ENDPOINT must be http(s)", () => {
+    expect(errorOf(() => loadEnv({ ...base, S3_ENDPOINT: "localhost:9010" }))).toContain("S3_ENDPOINT");
+    expect(errorOf(() => loadEnv({ ...base, S3_ENDPOINT: "ftp://x" }))).toContain("S3_ENDPOINT");
+  });
+
+  it("S3_REGION=auto needs S3_ENDPOINT", () => {
+    expect(errorOf(() => loadEnv(without("S3_ENDPOINT")))).toContain("S3_REGION");
+    expect(loadEnv({ ...without("S3_ENDPOINT"), S3_REGION: "us-east-1" }).S3_REGION).toBe("us-east-1");
+    expect(loadEnv(base).S3_REGION).toBe("auto");
+  });
+
+  it.each(["S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"])("%s missing names it", (key) => {
+    expect(errorOf(() => loadEnv(without(key)))).toBe(`Invalid environment: ${key}`);
+  });
+
+  it("testEnv turns the visit workers off and sets a 32-byte tracking secret and S3 values", () => {
+    const env = testEnv();
+    expect(env.ETA_WORKER_INTERVAL_MS).toBe(0);
+    expect(env.KENNEL_OVERSTAY_INTERVAL_MS).toBe(0);
+    expect(env.MEDIA_PURGE_INTERVAL_MS).toBe(0);
+    expect(Buffer.from(env.TRACKING_LINK_SECRET, "base64")).toHaveLength(32);
+    expect(env.S3_ENDPOINT).toBe(process.env.S3_ENDPOINT || "http://localhost:9010");
+    expect(env.S3_BUCKET).toBe(process.env.S3_BUCKET || "pet-media");
   });
 });

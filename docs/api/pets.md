@@ -7,6 +7,11 @@ sizeClass, coatType, temperament[], allergies[], medicalNotes, behaviorNotes, ve
 `medicalNotes` is stored encrypted (`pet.medical_notes_enc`, AES-256-GCM via `Encryptor`) and returned decrypted.
 `VaccineView`: `id, type, expiresOn, cardMediaId, verified, verifiedAt`.
 
+Photos and cards: a pet PATCH takes `photoMediaId` (a `READY` `PET_PHOTO` of the pet) and a vaccine
+create or PATCH takes `cardMediaId` (a `READY` `VACCINE_CARD` of the pet); anything else is
+`400 MEDIA_INVALID`, `null` clears, and the old media is kept. `photoMediaId` is not accepted on
+create (a new pet has no photo yet: upload, then PATCH). See [Media](media.md#attaching-to-a-pet-or-a-vaccine).
+
 ## Size rule
 
 When `weightG` is set, `sizeClass` is derived with `sizeClassFromWeight(weightG, settings.sizeThresholdsLb)` and a sent
@@ -22,6 +27,13 @@ Only own, non-deleted pets; anything else is `404`.
 - `GET|PATCH|DELETE /me/pets/:id` (DELETE soft-deletes, 204)
 - `GET|POST /me/pets/:id/vaccines`, `PATCH|DELETE /me/pets/:id/vaccines/:vid`. An owner PATCH on a verified vaccine
   clears `verifiedAt` / `verifiedByStaffId`.
+- `GET /me/pets/:id/history` → `PetHistory` (`PetHistoryService`, in `apps/api/src/tracking/`): the pet's visits that
+  were checked in or later (`RECEIVED`, `IN_PROGRESS`, `READY`, `PICKED_UP`; never `BOOKED`, `CANCELLED`, `NO_SHOW`),
+  newest first by the appointment start (`date`). Each entry has the services' names, steps (`by` = display name, else
+  `"Staff"`), `priceCentsFinal` (the final price, else the quoted price while none is set; the name is kept) and
+  `report` (the same shape as on the tracking page), which is `null` until the
+  report is published. Photo ids in the report are read with `GET /media/:id/url` (owners read visit photos of their
+  own pets only once the report is published). A deleted customer is `401`. See [Tracking](tracking.md).
 
 ## Staff
 
@@ -30,7 +42,7 @@ Only own, non-deleted pets; anything else is `404`.
 | `GET /staff/pets?customerId=&q=` | OWNER, RECEPTION, EMPLOYEE | `q` matches name or breed. EMPLOYEE: only pets with a non-cancelled segment assigned to them within the location's local day. Returns at most 100 pets. |
 | `POST /staff/pets` | OWNER, RECEPTION | `{ customerId, ...PetInput }`; unknown customer 404; 20-pet cap applies. |
 | `GET /staff/pets/:id` | OWNER, RECEPTION, EMPLOYEE | EMPLOYEE outside the "today" scope gets 404 (not 403). |
-| `PATCH /staff/pets/:id` | OWNER, RECEPTION | Partial `PetInput`. |
+| `PATCH /staff/pets/:id` | OWNER, RECEPTION | Partial `PetInput` plus `photoMediaId`. |
 | `GET /staff/pets/:id/vaccines` | OWNER, RECEPTION, EMPLOYEE | Same scope as the pet. |
 | `POST /staff/pets/:id/vaccines`, `PATCH|DELETE .../vaccines/:vid` | OWNER, RECEPTION | |
 | `POST /staff/pets/:id/vaccines/:vid/verify` | OWNER, RECEPTION | Sets `verifiedAt = now`, `verifiedByStaffId`. |

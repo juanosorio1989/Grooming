@@ -10,8 +10,9 @@ export type NotificationChannel = z.infer<typeof NotificationChannelSchema>;
 
 /**
  * `GET /me/export`: everything the shop holds about the signed-in customer.
- * Never contains staff-only private notes or provider subjects. Media rows have
- * no download links yet (they arrive with the media plan).
+ * Never contains staff-only private notes or provider subjects. Media: READY
+ * rows only (visit photos only once the visit's report is published), each with
+ * a presigned GET `url` valid until `urlExpiresAt` (600 s).
  */
 export const MeExportSchema = z.object({
   exportedAt: IsoInstantSchema,
@@ -23,6 +24,16 @@ export const MeExportSchema = z.object({
   /** Every pet of the customer; `deletedAt` is null for a live pet, the removal instant for a removed one. */
   pets: z.array(PetViewSchema.extend({ vaccines: z.array(VaccineViewSchema), deletedAt: IsoInstantSchema.nullable() })),
   appointments: z.array(AppointmentViewSchema),
-  media: z.array(z.object({ id: IdSchema, kind: z.string(), petId: IdSchema, createdAt: IsoInstantSchema })),
+  media: z.array(
+    z.object({
+      id: IdSchema,
+      kind: z.string(),
+      petId: IdSchema,
+      visitId: IdSchema.nullable(),
+      createdAt: IsoInstantSchema,
+      url: z.string().url(),
+      urlExpiresAt: IsoInstantSchema,
+    }),
+  ),
 });
 export type MeExport = z.infer<typeof MeExportSchema>;

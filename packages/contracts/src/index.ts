@@ -13,3 +13,7 @@ export * from "./public";
 export * from "./availability";
 export * from "./booking";
 export * from "./account";
+export * from "./media";
+export * from "./realtime";
+export * from "./visits";
+export * from "./tracking";

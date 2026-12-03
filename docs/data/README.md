@@ -17,7 +17,7 @@ Every tenant table has `organization_id` with an `ON DELETE RESTRICT` FK.
 | Staff and auth | `staff_user`, `staff_recovery_code`, `staff_auth_token`, `staff_location`, `employee_profile` (`skills`), `employee_service`, `working_hours`, `time_off`, `refresh_token` |
 | Customers and pets | `customer`, `customer_identity`, `notification_consent`, `pet`, `pet_vaccine`, `media` |
 | Catalog and resources | `service_category`, `service`, `service_price`, `resource_type` (`kind` STATION/KENNEL), `resource` |
-| Appointments and visits | `appointment`, `pet_visit`, `pet_visit_service`, `appointment_segment`, `visit_step`, `visit_observation`, `visit_report`, `payment_record` |
+| Appointments and visits | `appointment`, `pet_visit`, `pet_visit_service`, `appointment_segment`, `visit_step`, `visit_write`, `visit_observation`, `visit_report`, `payment_record` |
 | Notifications and audit | `notification_log`, `audit_log`, `outbox_event` |
 
 - `customer_identity`: a Google account linked to a customer (owner sign-in);
@@ -34,6 +34,23 @@ Every tenant table has `organization_id` with an `ON DELETE RESTRICT` FK.
   `pet_visit_pet_or_pending`: `pet_id` or `pending_pet` is set (test in
   `schema-integrity.int.test.ts`). To roll back by hand: drop the CHECK, the
   unique index `pet_visit_appointment_id_position_key` and the three columns.
+- `visit_write` (migration `*_visits_media`): idempotency log of the offline
+  queue, one row per accepted visit write. Primary key `(organization_id,
+  client_ref)`, so a replayed `clientRef` is detected and changes nothing
+  (`visit_step.client_ref` keeps only the latest write); `pet_visit_id` FK
+  `ON DELETE CASCADE`, indexed. Tests in `schema-integrity.int.test.ts`.
+- `pet_visit` visit columns (same migration, all nullable): `eta_notified_eta`
+  (the ETA value last notified to the owner, baseline for
+  `shouldNotifyEtaChange`), `kennel_conflict_at` (an overstaying kennel
+  collided with the next booking of that kennel; cleared when resolved) and
+  `price_adjust_reason` (reason for a manual `price_cents_final` change). The
+  migration is additive: to roll back by hand, drop the table `visit_write` and
+  the three columns.
+- `payment_record.client_ref` (migration `*_payment_client_ref`): nullable
+  text, the idempotency key of a recorded payment (check-out `clientRef`);
+  unique `(organization_id, client_ref)` (NULLs never collide), so a retried
+  payment is recorded once. The migration is additive: to roll back by hand,
+  drop the index `payment_record_organization_id_client_ref_key` and the column.
 - `appointment` hold expiry (migration `*_held_has_expiry`): raw SQL CHECK
   `appointment_held_has_expiry`: a `HELD` row has `hold_expires_at` (test in
   `schema-integrity.int.test.ts`). The migration first sets `hold_expires_at = now()`
@@ -63,6 +80,6 @@ services also have DOUBLE and CURLY rows, +15 % and +15 min), 6 staff (owner,
 receptionist, 2 bathers, 2 groomers, one with both skills) with working hours
 and `employee_service` per skill, 4 owners with 5 dogs and 1 cat (one dog with
 allergies and `NEEDS_MUZZLE`, one expired vaccine) and 3 completed past visits
-with steps, one observation and published reports. Data lives in
+with full DONE steps, an observation each, published reports and one payment record each (no media rows). Data lives in
 `apps/api/prisma/seed-data/`; the entry point is `runSeed` in `prisma/seed.ts`.
 Medical notes are not seeded (no encryption key).

@@ -1,6 +1,6 @@
 # Handoff
 
-Last update: 2026-11-23 · Plan 04b done on `feat/mvp-04b-booking-writes` (final reviews + fix wave); merging to `main`
+Last update: 2026-12-03 · Plan 05 merged to `main`; next is Plan 06
 
 ## Done
 
@@ -20,18 +20,31 @@ Last update: 2026-11-23 · Plan 04b done on `feat/mvp-04b-booking-writes` (final
   `/availability`, staff booking/move/cancel/no-show/walk-in, `GET /me/export`, `DELETE /me`. Every task reviewed by
   reviewer-opus; two independent final reviews; one fix wave (lock order, deadlock → 409 CONFLICT).
   Every 04b carry-over from 04a is done except the ones moved below.
+- Plan 05 merged to `main` (`docs/superpowers/plans/2026-11-18-mvp/05-visits-media-realtime.md`, API docs
+  `docs/api/media.md`, `visits.md`, `tracking.md`): media lifecycle (presigned uploads, purge worker, export links),
+  tracking steps and realtime (Redis pub/sub, SSE), check-in, steps, observations, report card, check-out with
+  recorded payments (idempotent `client_ref`), day board with per-segment move, signed tracking links and public
+  tracking page, owner pet history, ETA recompute worker, kennel overstay worker; the seed adds three past visits
+  with steps, observations, published reports and payments. Every task reviewed by reviewer-opus; two
+  independent final reviews; one fix wave, approved by a scoped re-review (591/591 integration tests, no drift).
 
 ## Next
 
-- Write Plan 05 (visits, media, realtime API) in detail on a new branch, show the routing table, then execute.
-  Order agreed with the owner 2026-11-23: 05 → 06 → 07 → 08 → 09.
+- Plan 06 (notifications by SMS), then 07 → 08 → 09. The Plan 05 SDD ledger (rulings, deferred minors) is
+  `.superpowers/sdd/05-visits-media-realtime/progress.md` (git-ignored).
+- Integration tests: `pnpm --filter @grooming/api test:int -- <name>` ignores the filter (full run ~7 min).
+  Targeted: `cd apps/api && pnpm exec dotenv -e ../../.env -- vitest run --config vitest.int.config.mts <name>`.
+  Never run two integration runs at once (shared test DB).
 
 ## Blocked on the owner (before launch, not blocking code)
 
-- **WhatsApp:** no company/EIN yet (2026-11-21), so no Meta business verification and no WhatsApp sender in
-  Twilio Verify. OTP runs on SMS (`OTP_CHANNELS=sms`, the default); switch to `whatsapp,sms` once the sender is
-  active. Plan 06 visit notifications over WhatsApp need the same sender before real shops.
-- **Google production:** privacy-policy URL, production origin, Publish app; needs the domain and the Plan 07 web.
+- **SMS only (owner, 2026-11-27):** no WhatsApp for now. OTP stays on SMS (`OTP_CHANNELS=sms`) and Plan 06 sends
+  owner notifications by SMS. US notification SMS (not Verify) need a registered sender (A2P 10DLC or verified
+  toll-free); check Twilio's sole-proprietor path (no EIN yet) before Plan 06 goes live.
+- **Google production:** needs a domain (none yet; name candidates proposed 2026-11-27: Wagcast / wagcast.com
+  recommended), the privacy policy published at `https://<domain>/privacy` (draft in `docs/legal/`), then in Google
+  Cloud: verify the domain, authorized domain, Branding (name, support email, policy URL), production origin on the
+  OAuth client, Publish app.
 
 ## Spec change 2026-11-20
 
@@ -56,26 +69,55 @@ Last update: 2026-11-23 · Plan 04b done on `feat/mvp-04b-booking-writes` (final
 - Known limits from 04b: kennels never pass local midnight (a late drop-off whose pickup grace passes midnight gets
   no slot, even with override); a residual deadlock while releasing an expired hold is answered 409 `CONFLICT`
   (client retries), never 500; `/me/pets*` answers 404 (not 401) for a deleted customer's still-valid access token.
-- Plan 05:
-  - load steps ordered by `sort` (`validateSteps` requires index == sort);
-  - audit the skip reason;
-  - bound reception corrections to ≥ check-in time;
-  - test the untested step paths (SKIP on DONE/SKIPPED, START on an unknown stage, READY with nothing open);
-  - document one `PlannedStage` per stage;
-  - `visit_step.client_ref` only deduplicates the latest write; decide whether offline needs a per-write log;
-  - from 04b: `media.purge` outbox worker (delete object keys from storage; `DELETE /me` writes the row);
-  - from 04b: per-segment drag on the board (04b moves whole appointments); check-in re-planning when the size class changes;
-  - from 04b: EMPLOYEE pet scope ignores a cancelled `pet_visit` inside a non-cancelled appointment; revisit with per-pet cancel;
-  - from 04b: export media download links (export lists media ids today).
+- From Plan 05 to Plans 06-09 (each follow-up names its plan):
+  - Plan 06: send the `visit.received`, `visit.ready` (report published at Ready) and `visit.eta_changed` outbox rows (payload `{ visitId }`) as SMS; there is no pickup row; use
+    `TrackingLinkService.linkFor` for the tracking link in messages; skip deleted customers;
+  - Plans 07/08: SSE must be fetch-based (EventSource cannot send the bearer header for staff; the public tracking
+    stream is token-in-path); polling fallback exists; every stream ends after 30 min (the public one at its link
+    expiry if sooner), so clients reconnect;
+  - Plan 07: owner pet history pagination (the history returns the list in one page);
+  - Plan 08: payment void or refund (payments are record-only today);
+  - Plan 08: kennel sharing between pets of one appointment;
+  - Plan 08: automatic re-planning when the size class changes at check-in (today a requote only);
+  - Plan 08: per-pet cancel, and with it the EMPLOYEE pet-scope revisit (a cancelled `pet_visit` inside a
+    non-cancelled appointment is ignored);
+  - Plan 08: stored plans whose `duration_min` drifted from their times answer `MALFORMED_PLAN` on a segment move;
+    re-plan them (check-out and the overstay worker now keep kennel `duration_min` in step); a check-out less
+    than 30 s after the kennel starts rounds `duration_min` to 0 (consider a minimum of 1);
+  - Plan 08: a whole-request check-out replay ignores `pickedUpByName` (a retry that only fixes the name keeps
+    the old one); decide how a pickup-name correction works;
+  - Plan 08 UI: a 409 on a step or check-out retry means "refresh and show the current state";
+  - Plan 08: the kennel conflict is re-flagged and re-published every worker tick while it lasts; the overstay
+    extension publishes a `visit` event, consider event type `segment`;
+  - owner decision (Plan 08): EMPLOYEE reads allergies and temperament of any `?date=` on my-visits and the board
+    (decide whether to limit them to today, as pet notes are);
+  - Plan 09: cap concurrent public SSE connections (per IP and per token) and key the `track:ip` rate limit
+    correctly behind Cloudflare (`TRUST_PROXY`).
+- Plan 09 hardening (from the Plan 05 reviews):
+  - media purge worker: attempt counter and a batch transaction;
+  - media complete holds its transaction during the S3 copy;
+  - `uploads/` lifecycle (see below);
+  - `GET /me/export` answers 500 for an appointment without segments;
+  - test flake class: fixtures seeded from `Date.now()` near local midnight;
+  - holds race flake: `CONFLICT` vs `SLOT_TAKEN` under concurrency;
+  - workers: a session-level advisory lock instead of holding a pooled connection in an outer transaction;
+  - test gaps: T4 (purge), T6 M4, T7 M4, T9 OWNER check-out, T10 M4, T12 M3; integration test of the 30-min end
+    of the owner and board streams;
+  - ETA worker loads every RECEIVED/IN_PROGRESS visit and filters the day in code; filter by local-day bounds in
+    the query.
 - Plan 06 (from 04b and 04a):
   - consume `appointment.booked` / `appointment.changed` / `appointment.cancelled` outbox rows (payload `{ appointmentId }`);
     the worker must skip deleted customers;
   - link-notice `notify` decided inside the verify transaction (today a read just before it);
-  - consent capture at booking (WhatsApp checkbox);
+  - consent capture at booking (SMS consent checkbox);
   - scrub or detach the `notification_log` recipient on `DELETE /me`.
 - Plan 07: Turnstile on anonymous `POST /holds` (security-quality.md, "(call)"; anonymous holds can squat slots at
   20 per IP per 10 min); and from 04a (accept or polish): feature-off routes answer 400/401 before 404; empty `Authorization`
   counts as anonymous on `/availability`; `"unknown"` client IPs share one rate-limit bucket.
+- Plan 09: R2 lifecycle rule expiring noncurrent versions within 1 day (versioning keeps deleted media, rejected
+  GPS files and overwritten or deleted staging uploads); CORS for browser PUT/GET on the bucket (local SeaweedFS too,
+  for Plans 07/08; PUTs go to the `uploads/` prefix).
+- Plan 09: lifecycle rule expiring `uploads/` objects after 1 day (staging leftovers from re-PUT after complete).
 - Plan 09: revisit `/availability` limits with the timing logs (debug per request, warn above 1 s).
 - Availability hardening (any plan that touches it):
   - add the kennel-backtrack drop-off input to `validate-plan.test.ts` "accepts every slot";

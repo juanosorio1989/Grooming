@@ -21,6 +21,7 @@ export function defaultGenerators(): SecretGenerators {
     JWT_PRIVATE_KEY_B64: () =>
       generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
     DATA_ENCRYPTION_KEY: () => randomBytes(32).toString("base64"),
+    TRACKING_LINK_SECRET: () => randomBytes(32).toString("base64"),
     // Local SeaweedFS credentials (docker compose and the API read them from .env).
     S3_ACCESS_KEY_ID: () => randomAlphanumeric(20),
     S3_SECRET_ACCESS_KEY: () => randomAlphanumeric(40),
