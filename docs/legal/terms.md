@@ -46,9 +46,9 @@ This section describes the Wagcast SMS program. More detail: [SMS messages](/sms
   by asking the Shop's reception to turn messages on for you.
 - **Frequency:** varies with your appointments, usually 2 to 6 messages per visit.
 - **Cost:** message and data rates may apply.
-- **Stop:** reply **STOP** (or ALTO) at any time to stop messages; we confirm with one last message. Reply
+- **Stop:** reply **STOP** (or ALTO, PARAR, CANCELAR) at any time to stop messages; we confirm with one last message. Reply
   **START** to turn them back on.
-- **Help:** reply **HELP**, or write to [support@wagcast.com](mailto:support@wagcast.com).
+- **Help:** reply **HELP** (or AYUDA), or write to [support@wagcast.com](mailto:support@wagcast.com).
 - Consent to messages is not a condition of booking or purchase.
 - Carriers are not liable for delayed or undelivered messages.
 - Your mobile information and SMS consent are never shared with third parties or affiliates for

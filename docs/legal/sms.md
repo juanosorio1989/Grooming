@@ -23,8 +23,8 @@ HELP for help. Consent is not a condition of booking. <a href="/terms">Terms</a>
 You can also turn messages on or off later in your profile (Profile → Messages). If you book by
 phone or at the counter, the shop's reception asks you first and records your answer:
 
-> "Can we text you about this booking and your pet's visit? Message frequency varies, message and
-> data rates may apply, and you can reply STOP to opt out." 
+> "Can we text you from Wagcast, on behalf of our shop, about this booking and your pet's visit?
+> Message frequency varies, message and data rates may apply, and you can reply STOP to opt out."
 
 Sign-in codes are sent only when you ask for one on the sign-in screen.
 
