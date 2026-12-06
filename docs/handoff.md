@@ -1,6 +1,6 @@
 # Handoff
 
-Last update: 2026-12-03 · Plan 05 merged to `main`; next is Plan 06
+Last update: 2026-12-05 · Plan 05 merged to `main`; SMS legal pages ready; next is Plan 06
 
 ## Done
 
@@ -41,6 +41,9 @@ Last update: 2026-12-03 · Plan 05 merged to `main`; next is Plan 06
 - **SMS only (owner, 2026-11-27):** no WhatsApp for now. OTP stays on SMS (`OTP_CHANNELS=sms`) and Plan 06 sends
   owner notifications by SMS. US notification SMS (not Verify) need a registered sender (A2P 10DLC or verified
   toll-free); check Twilio's sole-proprietor path (no EIN yet) before Plan 06 goes live.
+  Chosen 2026-12-05: toll-free verification as Sole Proprietor. Prepared: `/terms` and `/sms` (opt-in proof) on the
+  static site, and the form answers in `docs/legal/twilio-toll-free-verification.md`. Owner: deploy the site, buy the
+  toll-free number, submit the form. Plan 06 must follow that file's "Rules for the code".
 - **Name and domain (owner, 2026-12-03):** the product name is **Wagcast**. The owner bought `wagcast.com`
   (primary) and `wagcast.app` (redirects to the primary). Before launch: rename the "Grooming" placeholder in product
   copy (code package names stay `@grooming/*`). Both domains are on Cloudflare (2026-12-03). The static
