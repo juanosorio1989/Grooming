@@ -44,6 +44,9 @@ Last update: 2026-12-05 · Plan 05 merged to `main`; SMS legal pages ready; next
   Chosen 2026-12-05: toll-free verification as Sole Proprietor. Prepared: `/terms` and `/sms` (opt-in proof) on the
   static site, and the form answers in `docs/legal/twilio-toll-free-verification.md`. Owner: deploy the site, buy the
   toll-free number, submit the form. Plan 06 must follow that file's "Rules for the code".
+  Owner decision 2026-12-06: submit now under the owner's legal name, "doing business as Wagcast" (option A).
+  **To do before the first shop signs:** file a Certificate of Assumed Name ("Wagcast") with the county clerk,
+  then update the Twilio business name. An LLC later would replace it (and bring an EIN).
 - **Name and domain (owner, 2026-12-03):** the product name is **Wagcast**. The owner bought `wagcast.com`
   (primary) and `wagcast.app` (redirects to the primary). Before launch: rename the "Grooming" placeholder in product
   copy (code package names stay `@grooming/*`). Both domains are on Cloudflare (2026-12-03). The static

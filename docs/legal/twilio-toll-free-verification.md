@@ -71,6 +71,7 @@ Answers to paste into Twilio Console → Messaging → Regulatory Compliance →
 
 - **DBA:** a sole proprietor using the name "Wagcast" in New York usually needs an assumed-name
   certificate. Without one, submit under the legal name with "doing business as Wagcast".
+  Decided 2026-12-06: submit without it now; file it before the first shop signs (see `docs/handoff.md`).
 - When the real booking form exists (Plan 07), add a real screenshot to `/sms`.
 
 ## Risk to know
