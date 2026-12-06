@@ -48,7 +48,7 @@ def render(source: str, name: str) -> str:
     if m and m.group(2).startswith("> **Draft"):
         source = m.group(1) + source[m.end():]
     else:
-        print(f"{name}: no draft note found")
+        raise SystemExit(f"{name}: no draft note found (every legal page needs one)")
     leftovers = re.findall(r"\[[^\]\n]+\](?!\()", source)
     if leftovers:
         raise SystemExit(f"{name} still has placeholders: {leftovers}")

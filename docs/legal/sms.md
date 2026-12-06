@@ -9,7 +9,7 @@ their own appointments and their pet's visit. We never send marketing messages.
 
 ## How you opt in
 
-When you book online, the last step ("Sign in and confirm") shows this box. It is **not ticked** by
+The first time you book online, the last step ("Sign in and confirm") shows this box. It is **not ticked** by
 default, and you can book without ticking it.
 
 <div class="consent">
@@ -21,7 +21,10 @@ HELP for help. Consent is not a condition of booking. <a href="/terms">Terms</a>
 </div>
 
 You can also turn messages on or off later in your profile (Profile → Messages). If you book by
-phone or at the counter, the shop's reception asks you first and records your answer.
+phone or at the counter, the shop's reception asks you first and records your answer:
+
+> "Can we text you about this booking and your pet's visit? Message frequency varies, message and
+> data rates may apply, and you can reply STOP to opt out." 
 
 Sign-in codes are sent only when you ask for one on the sign-in screen.
 
@@ -33,25 +36,25 @@ Sign-in codes are sent only when you ask for one on the sign-in screen.
 - At check-in, a private link to follow the visit live.
 - "Running late" when the estimated pickup time moves by 30 minutes or more (at most once an hour).
 - "Ready for pickup", with the photo report card.
+- Security notices about your account (for example, when a Google account is linked to your profile).
 
 Messages are in English or Spanish, as you choose. Frequency varies with your appointments, usually
 2 to 6 messages per visit.
 
 ## Examples
 
-> Wagcast: Max is booked at Happy Paws Grooming, Sat Dec 12, 10:00 AM. Manage your booking:
-> https://wagcast.com/m/… Reply STOP to opt out.
+- "Wagcast: Max is booked at Happy Paws Grooming, Sat Dec 12, 10:00 AM. Manage your booking:
+  https://wagcast.com/m/… Reply STOP to opt out."
+- "Wagcast: Max is checked in at Happy Paws Grooming. Follow the visit: https://wagcast.com/t/…"
+- "Wagcast: Max está listo para recoger en Happy Paws Grooming. Mira el reporte:
+  https://wagcast.com/t/… Responde STOP para cancelar."
 
-> Wagcast: Max is checked in at Happy Paws Grooming. Follow the visit: https://wagcast.com/t/…
-
-> Wagcast: Max is ready for pickup at Happy Paws Grooming! See the report card:
-> https://wagcast.com/t/…
 
 ## Stop and help
 
-- Reply **STOP** to stop all messages. We send one confirmation and nothing after that.
+- Reply **STOP** (or ALTO, PARAR, CANCELAR) to stop all messages. We send one confirmation and nothing after that.
 - Reply **START** to turn messages back on.
-- Reply **HELP**, or write to [support@wagcast.com](mailto:support@wagcast.com).
+- Reply **HELP** (or AYUDA), or write to [support@wagcast.com](mailto:support@wagcast.com).
 
 Message and data rates may apply. Carriers are not liable for delayed or undelivered messages.
 Your mobile information and SMS consent are never shared with third parties or affiliates for

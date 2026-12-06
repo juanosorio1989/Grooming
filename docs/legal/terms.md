@@ -40,12 +40,13 @@ This section describes the Wagcast SMS program. More detail: [SMS messages](/sms
 - **What you get:** sign-in codes when you ask for one, and, if you opt in, messages about your
   appointments and your pet's visit: booking confirmations, reminders, changes and cancellations,
   check-in with a link to follow the visit, "running late" updates, and "ready for pickup" with
-  the report card. No marketing messages.
+  the report card. Also security notices about your account (for example, when a Google account
+  is linked to your profile). No marketing messages.
 - **How you opt in:** by ticking the unticked SMS consent box when you book or in your profile, or
   by asking the Shop's reception to turn messages on for you.
 - **Frequency:** varies with your appointments, usually 2 to 6 messages per visit.
 - **Cost:** message and data rates may apply.
-- **Stop:** reply **STOP** at any time to stop messages; we confirm with one last message. Reply
+- **Stop:** reply **STOP** (or ALTO) at any time to stop messages; we confirm with one last message. Reply
   **START** to turn them back on.
 - **Help:** reply **HELP**, or write to [support@wagcast.com](mailto:support@wagcast.com).
 - Consent to messages is not a condition of booking or purchase.
@@ -79,7 +80,7 @@ happens to your data is in the [Privacy Policy](/privacy).
 
 We work to keep Wagcast running but cannot promise it will always be available or error-free. We
 may change the service and these terms; for important changes we will tell you in the app or by
-message before they take effect.
+email before they take effect.
 
 ## Liability
 
@@ -93,4 +94,4 @@ These terms are governed by the laws of the State of New York.
 
 ## Contact
 
-Wagcast · [support@wagcast.com](mailto:support@wagcast.com) · https://wagcast.com/terms
+Wagcast · [support@wagcast.com](mailto:support@wagcast.com)

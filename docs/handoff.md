@@ -1,6 +1,6 @@
 # Handoff
 
-Last update: 2026-12-03 · Plan 05 merged to `main`; next is Plan 06
+Last update: 2026-12-05 · Plan 05 merged to `main`; SMS legal pages ready; next is Plan 06
 
 ## Done
 
