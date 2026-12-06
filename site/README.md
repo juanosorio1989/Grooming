@@ -5,8 +5,9 @@ policy at `https://wagcast.com/privacy` (needed by Google sign-in Branding and t
 registration). Hosted on Cloudflare Pages, project `wagcast`.
 
 - `index.html`, `style.css`: landing page, edited by hand.
-- `/privacy`: served from `privacy.html`, built from `docs/legal/privacy-policy.md` (single source); its leading quote (internal
-  draft notes) is dropped and the build fails if a `[placeholder]` is left.
+- `/privacy`, `/terms`, `/sms`: built from `docs/legal/privacy-policy.md`, `terms.md`, `sms.md` (single source; list
+  in `PAGES` in `build.py`); each page's leading `> **Draft…` quote (internal notes) is dropped and the build fails
+  if a `[placeholder]` is left.
 
 ## Build and deploy
 
@@ -21,4 +22,4 @@ One-time setup: `npx wrangler login`; Pages project `wagcast` (created 2026-12-0
 domains `wagcast.com` and `www.wagcast.com`; Email Routing `support@wagcast.com` to the owner's inbox;
 `wagcast.app` redirects (301) to `https://wagcast.com`. See `docs/handoff.md`.
 
-When Plan 07 ships the web app on `wagcast.com`, it must serve `/privacy` too; then retire this folder.
+When Plan 07 ships the web app on `wagcast.com`, it must serve `/privacy`, `/terms` and `/sms` too; then retire this folder.

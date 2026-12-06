@@ -67,7 +67,8 @@ advertising, and we do not use it to train AI models.
 We send text messages for sign-in codes and, with your consent, for booking and visit updates
 (for example "your pet is ready"). Message frequency varies with your appointments. Message and data
 rates may apply. Reply **STOP** to stop messages and **HELP** for help. Consent to messages is not a
-condition of purchase. No mobile information will be shared with third parties or affiliates for marketing or promotional purposes. Text messaging opt-in data and consent will not be shared with any third parties.
+condition of purchase. No mobile information will be shared with third parties or affiliates for marketing or promotional purposes. Text messaging opt-in data and consent will not be shared with any third parties. How to opt in
+and what we send: [SMS messages](/sms) and our [Terms of Service](/terms).
 
 ## Visit tracking links
 
