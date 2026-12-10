@@ -1,7 +1,8 @@
 import { Logger } from "@nestjs/common";
 import type { AppointmentStatus, NotificationChannel, PetVisitStatus, Prisma } from "@prisma/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { VISIT_READY_EVENT } from "../../../src/visits/report-publish.js";
+import { VISIT_ETA_CHANGED_EVENT, VISIT_READY_EVENT } from "../../../src/visits/report-publish.js";
+import { VISIT_RECEIVED_EVENT } from "../../../src/visits/visit-events.js";
 import { ConsoleMailer } from "../../../src/mail/console.mailer.js";
 import { MAILER } from "../../../src/mail/mailer.js";
 import { FakeSmsProvider } from "../../../src/notifications/fake-sms.provider.js";
@@ -168,12 +169,11 @@ describe("notification sender (notification_log → SMS / email)", () => {
     expect(sms.sent[0]!.statusCallbackUrl).toBeNull();
   });
 
-  it("flag off leaves rows QUEUED and sends nothing", async () => {
+  it("flag off drops SMS rows as SKIPPED disabled (ruling R20); turning it on later sends no backlog", async () => {
     await ctx.close();
     await boot({ SMS_NOTIFICATIONS_ENABLED: "false" });
     await consent(true);
     const { id } = await queueConfirmed();
-    const before = await log(id);
     const stale = await queue({ createdAt: new Date(NOW.getTime() - 49 * HOUR) });
     const email = await queue({
       channel: "EMAIL",
@@ -181,17 +181,21 @@ describe("notification sender (notification_log → SMS / email)", () => {
       vars: { shop: "Main", timezone: TZ, googleEmail: "g@example.com", to: "ana@example.com" },
     });
 
-    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 1, failed: 0 });
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 2, failed: 0 });
 
     expect(sms.sent).toEqual([]);
-    const after = await log(id);
-    expect(after).toMatchObject({ status: "QUEUED", attempts: 0, nextAttemptAt: before.nextAttemptAt, error: null });
-    expect(after.updatedAt).toEqual(before.updatedAt);
-    // Stale is checked first: a backlog is dropped, never sent when the flag turns on.
+    expect(await log(id)).toMatchObject({ status: "SKIPPED", error: "disabled", attempts: 0, nextAttemptAt: null });
+    // Stale is checked first.
     expect(await log(stale)).toMatchObject({ status: "SKIPPED", error: "stale" });
-    // The SMS kill switch does not hold email.
+    // The SMS kill switch does not touch email.
     expect(await log(email)).toMatchObject({ status: "SENT" });
     expect(mailer.sent).toHaveLength(1);
+
+    // The flag turns on: nothing old goes out.
+    await ctx.close();
+    await boot(ENABLED);
+    expect(await worker.runOnce(new Date(NOW.getTime() + MIN))).toEqual({ sent: 0, skipped: 0, failed: 0 });
+    expect(sms.sent).toEqual([]);
   });
 
   it("a row created more than 48 h ago is SKIPPED stale and not sent", async () => {
@@ -329,8 +333,9 @@ describe("notification sender (notification_log → SMS / email)", () => {
 
   it("no tracking link (appointment without a start time) → SKIPPED no_link", async () => {
     await consent(true);
-    const { appointmentId } = await seedAppt({ dropOffAt: null });
-    const id = await queue({ appointmentId });
+    const { appointmentId, visitId } = await seedAppt({ dropOffAt: null, status: "IN_SHOP", visitStatus: "READY" });
+    const ev = await ctx.prisma.outboxEvent.create({ data: { organizationId: f.orgId, type: VISIT_READY_EVENT, payload: { visitId }, processedAt: NOW } });
+    const id = await queue({ templateKey: "visit.ready", appointmentId, outboxEventId: ev.id, vars: { shop: "Main", timezone: TZ, petName: "Max" } });
 
     expect(await worker.runOnce(NOW)).toEqual({ sent: 0, skipped: 1, failed: 0 });
 
@@ -600,6 +605,122 @@ describe("notification sender (notification_log → SMS / email)", () => {
     await worker.runOnce(NOW);
 
     expect(await log(id)).toMatchObject({ status: "SKIPPED", error: "customer_deleted", attempts: 0, providerMessageId: "fake-1", sentAt: NOW });
+  });
+
+  /** A processed outbox event naming the visit (visit notices read their visit from it). */
+  const visitEvent = async (type: string, visitId: string) =>
+    (await ctx.prisma.outboxEvent.create({ data: { organizationId: f.orgId, type, payload: { visitId }, processedAt: NOW } })).id;
+
+  it("ruling R21: visit.received for a picked-up visit → SKIPPED not_relevant", async () => {
+    await consent(true);
+    const { appointmentId, visitId } = await seedAppt({ status: "COMPLETED", visitStatus: "PICKED_UP" });
+    const id = await queue({ templateKey: "visit.received", appointmentId, outboxEventId: await visitEvent(VISIT_RECEIVED_EVENT, visitId), vars: { shop: "Main", timezone: TZ, petName: "Max" } });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 0, skipped: 1, failed: 0 });
+    expect(await log(id)).toMatchObject({ status: "SKIPPED", error: "not_relevant" });
+    expect(sms.sent).toEqual([]);
+  });
+
+  it("ruling R21: a confirmation for a start already past → SKIPPED not_relevant", async () => {
+    await consent(true);
+    const { appointmentId } = await seedAppt({ dropOffAt: new Date(NOW.getTime() - HOUR) });
+    const id = await queue({ appointmentId });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 0, skipped: 1, failed: 0 });
+    expect(await log(id)).toMatchObject({ status: "SKIPPED", error: "not_relevant" });
+  });
+
+  it("ruling R21: a confirmation queued before a move shows the current time, ready time and pets", async () => {
+    await consent(true);
+    const { id, appointmentId } = await queueConfirmed(); // vars: 9:00 AM, no ready time
+    const moved = new Date("2026-12-02T16:00:00.000Z"); // 11:00 AM New York
+    await ctx.prisma.appointment.update({
+      where: { id: appointmentId },
+      data: { dropOffAt: moved, estimatedReadyAt: new Date("2026-12-02T18:30:00.000Z") },
+    });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 0, failed: 0 });
+
+    const body = sms.sent[0]!.body;
+    expect(body).toContain("11:00 AM");
+    expect(body).toContain("Ready around 1:30 PM.");
+    expect(body).not.toContain("9:00 AM");
+    expect(await log(id)).toMatchObject({ status: "SENT" });
+  });
+
+  it("ruling R21: an ETA notice whose time is no longer the visit's notified ETA → SKIPPED superseded", async () => {
+    await consent(true);
+    const eta = new Date("2026-12-01T15:00:00.000Z");
+    const { appointmentId, visitId } = await seedAppt({ status: "IN_SHOP", visitStatus: "IN_PROGRESS" });
+    await ctx.prisma.petVisit.update({ where: { id: visitId }, data: { etaNotifiedEta: eta } });
+    const ev = await visitEvent(VISIT_ETA_CHANGED_EVENT, visitId);
+    const vars = (readyAt: Date) => ({ shop: "Main", timezone: TZ, petName: "Max", readyAt: readyAt.toISOString() });
+    const old = await queue({ templateKey: "visit.eta_changed", appointmentId, outboxEventId: ev, vars: vars(new Date(eta.getTime() - 30 * MIN)) });
+    const current = await queue({ templateKey: "visit.eta_changed", appointmentId, outboxEventId: ev, vars: vars(eta) });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 1, failed: 0 });
+    expect(await log(old)).toMatchObject({ status: "SKIPPED", error: "superseded" });
+    expect(await log(current)).toMatchObject({ status: "SENT" });
+  });
+
+  it("ruling R23: a late row of a deleted customer is scrubbed even when stale or while the switch is off", async () => {
+    await consent(true);
+    const { appointmentId } = await seedAppt();
+    const stale = await queue({ appointmentId, createdAt: new Date(NOW.getTime() - 49 * HOUR) });
+    await ctx.prisma.customer.update({ where: { id: f.customerId }, data: { deletedAt: new Date(NOW.getTime() - MIN) } });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 0, skipped: 1, failed: 0 });
+    expect(await log(stale)).toMatchObject({ status: "SKIPPED", error: "customer_deleted", customerId: null });
+    expect((await log(stale)).vars).toEqual({});
+
+    await ctx.close();
+    await boot({ SMS_NOTIFICATIONS_ENABLED: "false" });
+    const off = await queue({ appointmentId });
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 0, skipped: 1, failed: 0 });
+    expect(await log(off)).toMatchObject({ status: "SKIPPED", error: "customer_deleted", customerId: null });
+    expect((await log(off)).vars).toEqual({});
+  });
+
+  it("ruling R23: a link notice keeps no emails once final (sent, skipped or failed)", async () => {
+    await consent(true);
+    const linkVars = { shop: "Main", timezone: TZ, googleEmail: "g@example.com" };
+    const smsSent = await queue({ templateKey: "customer.identity_linked", vars: linkVars });
+    const emailSent = await queue({ channel: "EMAIL", templateKey: "customer.identity_linked", vars: { ...linkVars, to: "ana@example.com" } });
+    const emailFailed = await queue({ channel: "EMAIL", templateKey: "customer.identity_linked", vars: { shop: "Main", timezone: TZ, to: "ana@example.com" } });
+    const skipped = await queue({ templateKey: "customer.identity_linked", vars: linkVars, createdAt: new Date(NOW.getTime() - 49 * HOUR) });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 2, skipped: 1, failed: 1 });
+
+    expect(await log(smsSent)).toMatchObject({ status: "SENT" });
+    expect(await log(emailSent)).toMatchObject({ status: "SENT" });
+    expect(await log(emailFailed)).toMatchObject({ status: "FAILED", error: "render_failed" });
+    expect(await log(skipped)).toMatchObject({ status: "SKIPPED", error: "stale" });
+    for (const r of [smsSent, emailSent, emailFailed, skipped]) expect((await log(r)).vars).toEqual({});
+    expect(sms.sent[0]!.body).toContain("g@example.com");
+  });
+
+  it("a reminder whose vars have a missing or unknown timezone → SKIPPED window_closed", async () => {
+    await consent(true);
+    const start = new Date("2026-12-02T18:00:00.000Z");
+    const { appointmentId } = await seedAppt({ dropOffAt: start });
+    const base = { shop: "Main", petNames: ["Max"], startsAt: start.toISOString(), startsAtEpoch: start.getTime() };
+    const unknown = await queue({ templateKey: "appointment.reminder_2h", appointmentId, vars: { ...base, timezone: "Mars/Olympus" } });
+    const missing = await queue({ templateKey: "appointment.reminder_2h", appointmentId, vars: base });
+
+    expect(await worker.runOnce(new Date(start.getTime() - 90 * MIN))).toEqual({ sent: 0, skipped: 2, failed: 0 });
+    expect(await log(unknown)).toMatchObject({ status: "SKIPPED", error: "window_closed" });
+    expect(await log(missing)).toMatchObject({ status: "SKIPPED", error: "window_closed" });
+  });
+
+  it("the SENT write is retried after a database error, so the row is not sent again", async () => {
+    await consent(true);
+    const { id } = await queueConfirmed();
+    const real = ctx.prisma.notificationLog.updateMany.bind(ctx.prisma.notificationLog);
+    vi.spyOn(ctx.prisma.notificationLog, "updateMany").mockRejectedValueOnce(new Error("connection reset")).mockImplementation(real);
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 0, failed: 0 });
+    expect(await log(id)).toMatchObject({ status: "SENT", attempts: 1 });
+    expect(sms.sent).toHaveLength(1);
   });
 
   it("takes at most 20 due rows per run, oldest first; rows not yet due wait", async () => {

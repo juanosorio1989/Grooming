@@ -4,7 +4,7 @@ import type { AccessClaims, SegmentMove, StaffAppointmentView } from "@grooming/
 import { addDays, localDayBoundsUtc, MINUTE, todayIn, utcToWall } from "@grooming/datetime";
 import { AuditService } from "../audit/audit.service.js";
 import { AvailabilityContextLoader } from "../availability/context-loader.js";
-import { APPOINTMENT_VIEW_INCLUDE, toStaffAppointmentView } from "../booking/appointment-view.js";
+import { APPOINTMENT_VIEW_INCLUDE, appointmentStartsAt, toStaffAppointmentView } from "../booking/appointment-view.js";
 import { APPOINTMENT_CHANGED_EVENT } from "../booking/appointments.service.js";
 import { PetRequestResolver } from "../booking/pet-requests.js";
 import { engineError, slotFromSegments, verdictError, type SegmentRow } from "../booking/slot-codec.js";
@@ -81,7 +81,9 @@ export class SegmentMoveService {
    * so an appointment that already started is not TOO_SOON; rejection → `verdictError`) → changed
    * rows written (a wait-mode check-in kennel follows the new last work end + pickup grace) →
    * `estimated_ready_at`, `manage_version + 1` → visit ETA (+ debounced notice) when checked in →
-   * audit `segment.move` → outbox `appointment.changed`. After commit: a realtime `segment` event.
+   * audit `segment.move` → outbox `appointment.changed` only when the appointment start
+   * (`appointmentStartsAt`) or `estimated_ready_at` changed (ruling R22: a staff-only move sends the
+   * owner nothing). After commit: a realtime `segment` event.
    */
   async move(p: AccessClaims, segmentId: string, body: SegmentMove, ip: string | null): Promise<StaffAppointmentView> {
     const orgId = await this.tenancy.getOrgId();
@@ -269,7 +271,17 @@ export class SegmentMoveService {
         },
         tx,
       );
-      await tx.outboxEvent.create({ data: { organizationId: orgId, type: APPOINTMENT_CHANGED_EVENT, payload: { appointmentId } } });
+      // Ruling R22: the owner hears of a move only when a time they see changed (start or ready time).
+      const startBefore = appointmentStartsAt(appt, rows);
+      const startAfter = appointmentStartsAt(
+        appt,
+        rows.map((r) => ({ stage: r.stage, startsAt: next.get(r.id)?.startsAt ?? r.startsAt, occupies: r.occupies })),
+      );
+      const ownerVisible =
+        startBefore?.getTime() !== startAfter?.getTime() || appt.estimatedReadyAt?.getTime() !== readyAt.getTime();
+      if (ownerVisible) {
+        await tx.outboxEvent.create({ data: { organizationId: orgId, type: APPOINTMENT_CHANGED_EVENT, payload: { appointmentId } } });
+      }
       const full = await tx.appointment.findUniqueOrThrow({ where: { id: appointmentId }, include: APPOINTMENT_VIEW_INCLUDE });
       const sms = full.customerId === null ? false : await this.consent.smsConsent(tx, orgId, full.customerId);
       const view = toStaffAppointmentView(full, sms);

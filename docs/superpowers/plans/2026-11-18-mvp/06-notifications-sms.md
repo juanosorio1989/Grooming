@@ -114,6 +114,11 @@ conclusions), because this branch sends paid messages and changes consent record
 - R17 the sender scrubs `vars`/`customer_id` when it skips a row as `customer_deleted`.
 - R18 the dispatcher strips `googleEmail`/`notifyEmail` from `customer.identity_linked` payloads when it marks them processed.
 - R19 the legal sample messages (`docs/legal/sms.md`, `twilio-toll-free-verification.md`) match the real template copy (`templates.ts`).
+- R20 kill switch drops, never holds: while `SMS_NOTIFICATIONS_ENABLED=false` the sender claims SMS rows and marks them `SKIPPED` `disabled` (EMAIL unaffected); replaces Task 6 step 1 "leave it `QUEUED`".
+- R21 send-time freshness: `visit.received` only while the visit is `RECEIVED`/`IN_PROGRESS`/`READY`; confirmed/changed need a future start and are rendered with the current `startsAt`/`readyAt`/`petNames`; `visit.eta_changed` whose `readyAt` ≠ the current `eta_notified_eta` → `SKIPPED` `superseded`.
+- R22 `appointment.changed` is written only when the appointment start or `estimated_ready_at` changed (segment move and `replaceSlot`), so staff-only moves send nothing.
+- R23 the sender checks "customer deleted/missing" first (any late row is scrubbed), and clears `vars` of every final `customer.identity_linked` row.
+- R24 `DELETE /me` reruns its transaction once on a deadlock (`40P01`) or serialization failure (`40001`), e.g. against the dispatcher's FK `FOR KEY SHARE`; a second abort is 409 `CONFLICT`.
 
 ## Global Constraints
 
@@ -391,6 +396,7 @@ The consent check is not done here: the sender checks it at send time, so a STOP
 Per row, in this order:
 1. A row created more than 48 h ago → `SKIPPED`, error `stale` (so turning the flag on never sends a
    backlog). Else `SMS_NOTIFICATIONS_ENABLED=false` and channel SMS → leave it `QUEUED`, uncounted.
+   (Superseded by R20: `SKIPPED` `disabled`; and by R23: the customer check runs first.)
 2. Customer deleted → `SKIPPED` `customer_deleted`.
 3. SMS: consent off → `SKIPPED` `no_consent`.
 4. Appointment state recheck with the Task 5 table → `SKIPPED` `not_relevant`. For reminders, also `SKIPPED` `start_changed` when `vars.startsAtEpoch` ≠ the current start.

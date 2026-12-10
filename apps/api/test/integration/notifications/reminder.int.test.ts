@@ -1,5 +1,6 @@
-import type { AppointmentStatus } from "@prisma/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { AppointmentStatus, Prisma } from "@prisma/client";
+import { Logger } from "@nestjs/common";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeSmsProvider } from "../../../src/notifications/fake-sms.provider.js";
 import { ReminderWorker } from "../../../src/notifications/reminder.worker.js";
 import { SenderWorker } from "../../../src/notifications/sender.worker.js";
@@ -27,6 +28,7 @@ describe("reminder worker (BOOKED appointments → reminder notification_log row
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await ctx?.close();
   });
 
@@ -178,6 +180,34 @@ describe("reminder worker (BOOKED appointments → reminder notification_log row
     ]);
     expect(sms.sent).toHaveLength(1);
     expect(sms.sent[0]!.body).toContain("Recordatorio");
+  });
+
+  it("a location with an unknown timezone does not stop the run; only its id and the error name are logged", async () => {
+    const calls: unknown[][] = [];
+    for (const level of ["log", "warn", "error"] as const) {
+      vi.spyOn(Logger.prototype, level).mockImplementation(function (this: Logger, ...args: unknown[]) {
+        calls.push(args);
+      });
+    }
+    const main = await ctx.prisma.location.findUniqueOrThrow({ where: { id: f.locationId } });
+    const bad = await ctx.prisma.location.create({
+      data: { organizationId: f.orgId, name: "Broken", timezone: "Mars/Olympus", settings: main.settings as Prisma.InputJsonValue },
+    });
+    const badIds: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const id = await seedAppt({ dropOffAt: at(23 * H) });
+      await ctx.prisma.appointment.update({ where: { id }, data: { locationId: bad.id } });
+      badIds.push(id);
+    }
+    const good = await seedAppt({ dropOffAt: at(23 * H) });
+
+    expect(await worker.runOnce(NOW)).toBe(1);
+
+    expect((await logs()).map((r) => r.appointmentId)).toEqual([good]);
+    const text = calls.map((a) => a.map(String).join(" ")).join("\n");
+    for (const id of badIds) expect(text).toContain(id);
+    expect(text).toContain("RangeError");
+    expect(text).not.toContain("Mars/Olympus");
   });
 
   it("returns 0 while another transaction holds the notify-reminders lock", async () => {

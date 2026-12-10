@@ -8,6 +8,9 @@ import { appointmentVars, jsonVars } from "./notification-vars.js";
 import { isRelevant } from "./relevance.js";
 import { localHourAt, reminderDue, type ReminderKind } from "./reminder-window.js";
 import type { SmsTemplateKey } from "./templates.js";
+import { errTag } from "./err-tag.js";
+
+type Candidate = Awaited<ReturnType<ReminderWorker["candidates"]>>[number];
 
 const KINDS: readonly { kind: ReminderKind; key: SmsTemplateKey }[] = [
   { kind: "24h", key: "appointment.reminder_24h" },
@@ -33,7 +36,8 @@ const RUN_TIMEOUT_MS = 60_000;
  * (`createMany({ skipDuplicates: true })`), so later runs in the same window insert nothing and a
  * reschedule (new start) gets a new key. No rows are claimed here, so no row locks are taken: the
  * advisory lock and the unique dedupe key are enough. Consent is not checked here: the sender
- * checks it at send time (as for the dispatcher's rows).
+ * checks it at send time (as for the dispatcher's rows). An appointment that cannot be planned (e.g.
+ * its location has an unknown timezone) is logged by id with the error name and skipped.
  */
 @Injectable()
 export class ReminderWorker implements OnApplicationBootstrap, OnApplicationShutdown {
@@ -70,7 +74,7 @@ export class ReminderWorker implements OnApplicationBootstrap, OnApplicationShut
           const page = await this.candidates(tx, now, cursor);
           if (page.length === 0) break;
           cursor = page[page.length - 1]!.id;
-          const data = page.flatMap((a) => this.plan(a, now));
+          const data = page.flatMap((a) => this.planSafely(a, now));
           if (data.length > 0) inserted += (await tx.notificationLog.createMany({ data, skipDuplicates: true })).count;
           if (page.length < PAGE) break;
         }
@@ -88,7 +92,7 @@ export class ReminderWorker implements OnApplicationBootstrap, OnApplicationShut
       const n = await this.runOnce();
       if (n > 0) this.logger.log(`Reminders: ${n} row(s) queued`);
     } catch (err) {
-      this.logger.error("Reminder run failed", (err as Error).stack);
+      this.logger.error(`Reminder run failed (${errTag(err)})`);
     } finally {
       this.running = false;
     }
@@ -123,6 +127,16 @@ export class ReminderWorker implements OnApplicationBootstrap, OnApplicationShut
         petVisits: { orderBy: { position: "asc" }, select: { pet: { select: { name: true } } } },
       },
     });
+  }
+
+  /** `plan`, but one bad appointment (e.g. an unknown location timezone) is logged and skipped, never stops the run. */
+  private planSafely(a: Candidate, now: Date): Prisma.NotificationLogCreateManyInput[] {
+    try {
+      return this.plan(a, now);
+    } catch (err) {
+      this.logger.error(`Reminders: appointment ${a.id} skipped (${errTag(err)})`);
+      return [];
+    }
   }
 
   private plan(a: Awaited<ReturnType<ReminderWorker["candidates"]>>[number], now: Date): Prisma.NotificationLogCreateManyInput[] {

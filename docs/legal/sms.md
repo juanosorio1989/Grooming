@@ -30,7 +30,7 @@ Sign-in codes are sent only when you ask for one on the sign-in screen.
 
 ## What we send
 
-- Booking confirmation, with a link to manage the booking.
+- Booking confirmation, with a link to the booking details.
 - Reminders 24 hours and 2 hours before the appointment.
 - Changes and cancellations.
 - At check-in, a private link to follow the visit live.

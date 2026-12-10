@@ -1,5 +1,6 @@
 import type { AppointmentStatus, PetVisitStatus } from "@prisma/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Logger } from "@nestjs/common";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APPOINTMENT_BOOKED_EVENT, APPOINTMENT_CANCELLED_EVENT, APPOINTMENT_CHANGED_EVENT } from "../../../src/booking/appointments.service.js";
 import { IDENTITY_LINKED_EVENT } from "../../../src/auth/google/identity-link.service.js";
 import { MEDIA_PURGE_EVENT } from "../../../src/media/media-purge.worker.js";
@@ -35,6 +36,7 @@ describe("notification dispatcher (outbox → notification_log)", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await ctx?.close();
   });
 
@@ -246,6 +248,38 @@ describe("notification dispatcher (outbox → notification_log)", () => {
     expect(await processedAt(booked)).toEqual(NOW);
     expect(await processedAt(linked)).toEqual(NOW);
     expect(await logs()).toEqual([]);
+  });
+
+  it("ruling R18 on the skip path: a link event for a deleted customer is processed and keeps no emails", async () => {
+    await ctx.prisma.customer.update({ where: { id: f.customerId }, data: { deletedAt: PAST } });
+    const linked = await outbox(IDENTITY_LINKED_EVENT, { customerId: f.customerId, googleEmail: "g@example.com", notifyEmail: "ana@example.com" });
+
+    expect(await worker.runOnce(NOW)).toBe(1);
+
+    const ev = await ctx.prisma.outboxEvent.findUniqueOrThrow({ where: { id: linked } });
+    expect(ev.processedAt).toEqual(NOW);
+    expect(ev.payload).toEqual({ customerId: f.customerId });
+    expect(await logs()).toEqual([]);
+  });
+
+  it("a failing event stays unprocessed; the log names the event and the error name only, never its message", async () => {
+    const calls: unknown[][] = [];
+    for (const level of ["log", "warn", "error", "debug"] as const) {
+      vi.spyOn(Logger.prototype, level).mockImplementation(function (this: Logger, ...args: unknown[]) {
+        calls.push(args);
+      });
+    }
+    const { appointmentId } = await seedAppt();
+    const ev = await outbox(APPOINTMENT_BOOKED_EVENT, { appointmentId });
+    vi.spyOn(worker as unknown as { plan: () => Promise<unknown> }, "plan").mockRejectedValueOnce(new TypeError("bad value +13055550100"));
+
+    expect(await worker.runOnce(NOW)).toBe(0);
+
+    expect(await processedAt(ev)).toBeNull();
+    const text = calls.map((c) => c.map(String).join(" ")).join("\n");
+    expect(text).toContain(`${ev} (TypeError)`);
+    expect(text).not.toContain("+13055550100");
+    expect(text).not.toContain("    at ");
   });
 
   it("a malformed payload or an unknown id → processed, no row", async () => {

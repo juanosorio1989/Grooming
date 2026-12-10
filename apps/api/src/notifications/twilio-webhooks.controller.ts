@@ -14,7 +14,7 @@ import { verifyTwilioSignature } from "./twilio-signature.js";
  */
 const TWILIO_PER_IP: Record<"inbound" | "status", [limit: number, windowSec: number]> = { inbound: [120, 60], status: [600, 60] };
 
-const OPT_OUT = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "ALTO", "PARAR", "CANCELAR"]);
+const OPT_OUT = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "OPTOUT", "REVOKE", "ALTO", "PARAR", "CANCELAR"]);
 const OPT_IN = new Set(["START", "UNSTOP", "YES"]);
 const E164 = /^\+[1-9]\d{6,14}$/;
 const ERROR_CODE = /^\d{1,10}$/;

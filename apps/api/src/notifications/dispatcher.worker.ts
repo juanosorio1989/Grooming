@@ -11,6 +11,7 @@ import { VISIT_RECEIVED_EVENT } from "../visits/visit-events.js";
 import { appointmentVars, jsonVars } from "./notification-vars.js";
 import { isRelevant } from "./relevance.js";
 import type { SmsTemplateKey, TemplateVars } from "./templates.js";
+import { errTag } from "./err-tag.js";
 
 /** Outbox type → SMS template. Only these types are the dispatcher's (`media.purge` belongs to `MediaPurgeWorker`). */
 export const DISPATCH_TEMPLATES: Readonly<Record<string, SmsTemplateKey>> = {
@@ -104,7 +105,7 @@ export class DispatcherWorker implements OnApplicationBootstrap, OnApplicationSh
             if (await this.dispatch(id, now)) done += 1;
           } catch (err) {
             // Left unprocessed: retried next run.
-            this.logger.error(`Notification dispatch failed for outbox event ${id}`, (err as Error).stack);
+            this.logger.error(`Notification dispatch failed for outbox event ${id} (${errTag(err)})`);
           }
         }
         return done;
@@ -121,7 +122,7 @@ export class DispatcherWorker implements OnApplicationBootstrap, OnApplicationSh
       const n = await this.runOnce();
       if (n > 0) this.logger.log(`Notification dispatch: ${n} event(s) processed`);
     } catch (err) {
-      this.logger.error("Notification dispatch run failed", (err as Error).stack);
+      this.logger.error(`Notification dispatch run failed (${errTag(err)})`);
     } finally {
       this.running = false;
     }

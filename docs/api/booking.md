@@ -162,7 +162,8 @@ before any slot check); then validated outside the transaction: pets rebuilt wit
 context for the slot's local day plus one, without the appointment's own segments → the booking mode must match
 (400 `slot.bookingMode`) → `validatePlan` (`verdictError`). Then one transaction: lock the appointment `FOR UPDATE`
 → release expired holds → re-check `BOOKED` (409 `CONFLICT`) → `PlanWriter.replace` (old segments deleted, new ones
-inserted) → `booking_mode` from the slot, `manage_version + 1` → outbox `appointment.changed` `{ appointmentId }` →
+inserted) → `booking_mode` from the slot, `manage_version + 1` → outbox `appointment.changed` `{ appointmentId }` only when the
+start or the ready time changed (ruling R22: a move to the same times, e.g. another groomer, sends the owner nothing) →
 audit `appointment.reschedule` or `appointment.move` with `before { startsAt, readyAt }` and
 `after { startsAt, readyAt, override }`. A time someone else took meanwhile is 409 `SLOT_TAKEN`, either from
 `validatePlan` or from the exclusion constraint (`23P01`); in both cases the transaction rolls back and the old

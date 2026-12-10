@@ -54,8 +54,10 @@ Never includes staff-only private notes or the Google `sub`.
 Irreversible, one transaction (`apps/api/src/customers/account.service.ts`). Lock order: customer
 `FOR UPDATE`, then pets, then appointments and their visits (booking writes also lock the customer
 first). Visit writes (check-in locks appointment → visits → vaccines → pet) and vaccine updates
-(pet → vaccine) take some of these rows in another order, so a race with them can deadlock:
-Postgres aborts one side and it answers `409 CONFLICT`; the client retries.
+(pet → vaccine) take some of these rows in another order, and the notification dispatcher's
+log insert takes an FK `FOR KEY SHARE` lock on the customer row, so a race with them can deadlock:
+Postgres aborts one side (`40P01`, or `40001`). `DELETE /me` then reruns its whole transaction once
+(ruling R24); a second abort answers `409 CONFLICT` and the client retries.
 
 1. Not-yet-started appointments (`appointmentStartsAt` after now): `HELD` ones are released
    (`HOLD_RELEASED`, by `CUSTOMER`, no outbox row); `BOOKED` ones are cancelled like any cancel

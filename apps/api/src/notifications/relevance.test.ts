@@ -13,9 +13,12 @@ const appt = (status: AppointmentStatus, startsAt: Date | null = future): Releva
 const visit = (status: PetVisitStatus): RelevanceState => ({ customerDeleted: false, visit: { status } });
 
 describe("isRelevant (event table)", () => {
-  it("appointment.confirmed and appointment.changed: only while BOOKED", () => {
+  it("appointment.confirmed and appointment.changed: only while BOOKED with the start still in the future", () => {
     for (const key of ["appointment.confirmed", "appointment.changed"] as const) {
       expect(isRelevant(key, appt("BOOKED"), now)).toBe(true);
+      expect(isRelevant(key, appt("BOOKED", past), now)).toBe(false);
+      expect(isRelevant(key, appt("BOOKED", now), now)).toBe(false);
+      expect(isRelevant(key, appt("BOOKED", null), now)).toBe(false);
       expect(isRelevant(key, appt("IN_SHOP"), now)).toBe(false);
       expect(isRelevant(key, appt("CANCELLED"), now)).toBe(false);
       expect(isRelevant(key, appt("HELD"), now)).toBe(false);
@@ -38,11 +41,13 @@ describe("isRelevant (event table)", () => {
     }
   });
 
-  it("visit.received: any visit status but CANCELLED", () => {
-    for (const s of ["BOOKED", "RECEIVED", "IN_PROGRESS", "READY", "PICKED_UP", "NO_SHOW"] as const) {
+  it("visit.received: only while the pet is in the shop (RECEIVED, IN_PROGRESS or READY)", () => {
+    for (const s of ["RECEIVED", "IN_PROGRESS", "READY"] as const) {
       expect(isRelevant("visit.received", visit(s), now)).toBe(true);
     }
-    expect(isRelevant("visit.received", visit("CANCELLED"), now)).toBe(false);
+    for (const s of ["BOOKED", "PICKED_UP", "NO_SHOW", "CANCELLED"] as const) {
+      expect(isRelevant("visit.received", visit(s), now)).toBe(false);
+    }
   });
 
   it("visit.eta_changed: RECEIVED or IN_PROGRESS only", () => {

@@ -65,7 +65,7 @@ and the error names the key only.
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | unset | required when `SMS_PROVIDER=twilio` (shared with OTP) |
 | `TWILIO_MESSAGING_SERVICE_SID` | unset | required when `SMS_PROVIDER=twilio` |
 | `API_PUBLIC_URL` | unset | public API base URL, no trailing slash; Twilio webhook signatures are checked against it; required when `SMS_PROVIDER=twilio` |
-| `SMS_NOTIFICATIONS_ENABLED` | `false` | `true`/`false`; kill switch: `false` sends no SMS (the dispatcher still queues; rows wait as `QUEUED`) |
+| `SMS_NOTIFICATIONS_ENABLED` | `false` | `true`/`false`; kill switch: `false` sends no SMS (the dispatcher still queues; the sender drops SMS rows as `SKIPPED` `disabled`, ruling R20) |
 | `NOTIFY_DISPATCH_INTERVAL_MS` | `10000` | dispatcher interval; `0` = off |
 | `NOTIFY_SEND_INTERVAL_MS` | `10000` | sender interval; `0` = off |
 | `REMINDER_WORKER_INTERVAL_MS` | `60000` | reminder worker interval; `0` = off |
@@ -157,10 +157,10 @@ Every row's `vars` also has `shop` (location name) and `timezone`.
 
 | Outbox type | Template | Enqueue when | Vars |
 |---|---|---|---|
-| `appointment.booked` | `appointment.confirmed` | appointment `BOOKED`, customer not deleted | petNames, startsAt, readyAt = `estimatedReadyAt` in drop-off mode |
-| `appointment.changed` | `appointment.changed` | appointment `BOOKED` (not `IN_SHOP`: the ETA notice covers in-shop moves) | same as above |
+| `appointment.booked` | `appointment.confirmed` | appointment `BOOKED` with its start in the future, customer not deleted | petNames, startsAt, readyAt = `estimatedReadyAt` in drop-off mode |
+| `appointment.changed` | `appointment.changed` | appointment `BOOKED` with its start in the future (not `IN_SHOP`: the ETA notice covers in-shop moves) | same as above |
 | `appointment.cancelled` | `appointment.cancelled` | appointment `CANCELLED` and start still in the future | petNames, startsAt |
-| `visit.received` | `visit.received` | visit not `CANCELLED` | petName |
+| `visit.received` | `visit.received` | visit `RECEIVED`/`IN_PROGRESS`/`READY` (ruling R21) | petName |
 | `visit.eta_changed` | `visit.eta_changed` | visit `RECEIVED`/`IN_PROGRESS` | petName, readyAt = `eta_notified_eta` |
 | `visit.ready` | `visit.ready` | visit `READY` | petName |
 | `customer.identity_linked` | `customer.identity_linked` | customer not deleted | googleEmail; SMS row + EMAIL row (`vars.to = notifyEmail`) when `notifyEmail` is non-null |
@@ -210,7 +210,7 @@ reminder is never sent late: a window that falls entirely outside those hours qu
 (for example a 09:00 start never gets a 2 h reminder, its window being 07:00 to 08:00), and the
 sender rechecks a queued reminder with `reminderStillSendable(kind, startsAtEpoch, now, localHour)`
 (`now < start − 22 h` or `start − 1 h`, and the same hours, in `vars.timezone`). A reminder held
-up past that (kill switch, retries) is skipped as `window_closed`, never sent.
+up past that (retries) is skipped as `window_closed`, never sent.
 
 Rows are like the dispatcher's (`QUEUED`, `SMS`, `provider` = `SMS_PROVIDER`, customer locale,
 `next_attempt_at = now`, `vars` = `shop`, `timezone`, `petNames`, `startsAt`) plus
@@ -219,7 +219,9 @@ Rows are like the dispatcher's (`QUEUED`, `SMS`, `provider` = `SMS_PROVIDER`, cu
 `createMany({ skipDuplicates: true })`. A run that finds a reminder already queued inserts
 nothing; a reschedule gives a new start, so a new key and a new reminder, and the sender drops the
 old row as `start_changed`. Consent is not checked when queueing (same as the dispatcher): the
-sender skips the row as `no_consent`. No rows are claimed, so no row locks are taken.
+sender skips the row as `no_consent`. No rows are claimed, so no row locks are taken. An
+appointment that cannot be planned (for example its location has an unknown timezone) is logged
+by appointment id and error name and skipped; the run goes on with the others.
 
 ## Sending
 
@@ -246,26 +248,34 @@ only `provider_message_id` and `sent_at` are recorded, so the delivery status ca
 `customer_id = null`; a row with no customer is always skipped (recheck 2 below). A row queued
 after the deletion (a dispatch that read the customer before `DELETE /me` committed) is caught by
 that recheck: its `SKIPPED` `customer_deleted` write also sets `vars = {}` and `customer_id = null`
-(ruling R17). The dispatcher does not lock the customer, which would deadlock against `DELETE /me`. See
-[account deletion](customers.md#account-deletion-delete-me).
+(ruling R17). The dispatcher takes no explicit customer lock, but its log insert takes an FK
+`FOR KEY SHARE` lock on the customer row while it holds the outbox event, and `DELETE /me` locks the
+customer and deletes that event: the two can deadlock. Postgres then aborts one side: an aborted
+dispatch leaves the event for the next run, and `DELETE /me` reruns its transaction once (ruling
+R24; a second abort answers 409 `CONFLICT`). See [account deletion](customers.md#account-deletion-delete-me).
+
+**Clocks.** The claim (`next_attempt_at`), the 90 s send window and `stale` use each process's own
+clock, so every server running the workers must be NTP-synced (drift well under 30 s).
 
 **Duplicates on timeout (ruling R12).** A Twilio timeout or network error is retryable
 (`SmsUnavailableError`). If Twilio had already accepted the message, the retry sends one
 duplicate: a duplicate costs cents, while a missed confirmation is worse.
 
-**Kill switch.** While `SMS_NOTIFICATIONS_ENABLED=false`, SMS rows are not claimed: they stay
-`QUEUED` with `attempts` and `next_attempt_at` unchanged and are not counted. Stale SMS rows are
-still claimed and dropped (below), so turning the flag on never sends a backlog. EMAIL rows are
-not held by the switch.
+**Kill switch (ruling R20).** While `SMS_NOTIFICATIONS_ENABLED=false`, SMS rows are claimed like
+any row and dropped as `SKIPPED` `disabled` (check 3 below): the switch drops, never holds, so
+turning the flag on never sends a backlog. EMAIL rows are not affected by the switch.
 
 Per row, in this order (`error` holds the code):
 
 | # | Check | Result |
 |---|---|---|
-| 1 | created more than 48 h before `now` | `SKIPPED` `stale` |
-| 2 | customer deleted (or the row has no customer) | `SKIPPED` `customer_deleted`, with `vars = {}` and `customer_id = null` |
+| 1 | customer deleted (or the row has no customer); first, so a late row is always scrubbed (ruling R23) | `SKIPPED` `customer_deleted`, with `vars = {}` and `customer_id = null` |
+| 2 | created more than 48 h before `now` | `SKIPPED` `stale` |
+| 3 | SMS while `SMS_NOTIFICATIONS_ENABLED=false` | `SKIPPED` `disabled` |
 | 3 | SMS only: current SMS consent is not granted | `SKIPPED` `no_consent` |
 | 4 | `isRelevant(key, current state, now)` is false (appointment status and start; visit status, the visit read from the source outbox event's `visitId`) | `SKIPPED` `not_relevant` |
+| 4 | `appointment.confirmed` / `appointment.changed`: `startsAt`, `readyAt` and `petNames` are rebuilt from the current appointment (`appointmentVars`, as the dispatcher does), so a stale time is never rendered (ruling R21) | (no pets left: `SKIPPED` `not_relevant`) |
+| 4 | `visit.eta_changed`: `vars.readyAt` is not the visit's current `eta_notified_eta` (a newer notice exists) | `SKIPPED` `superseded` |
 | 4 | reminders: `vars.startsAtEpoch` missing or not the current start | `SKIPPED` `start_changed` |
 | 4 | reminders: past the window's end (24 h: `start − 22 h`; 2 h: `start − 1 h`) or outside 08:00–21:00 in `vars.timezone` (missing or unknown timezone included) | `SKIPPED` `window_closed` |
 | 5 | templates with a link: `TrackingLinkService.linkForOrg` returns `null` | `SKIPPED` `no_link` |
@@ -286,7 +296,11 @@ console mailer prints the recipient and the text to the log; production refuses 
 | render error (a missing variable) or an unknown template | `FAILED` `render_failed` / `unknown_template` |
 
 Any other error while handling a row (for example the database) leaves it `QUEUED` with its
-claim and `attempts` unchanged; it is retried after the claim, and step 1 ends it after 48 h.
+claim and `attempts` unchanged; it is retried after the claim, and the `stale` check ends it after 48 h.
+The `SENT` write is tried up to 3 times, so a short database error after the provider accepted
+the message does not leave the row to be sent again after the claim. Every final status
+(`SENT`, `FAILED`, `SKIPPED`) of a `customer.identity_linked` row also sets `vars = {}`: the
+link notice's email addresses are not kept after use (ruling R23, as R18 for the outbox payload).
 
 `applyStop(phoneE164, now)` (`consent.service.ts`, shared with the inbound STOP webhook): for
 every non-deleted customer with that phone in every organization, appends `granted = false`
@@ -324,7 +338,7 @@ in `configureApp`) so the params are exactly what Twilio signed; a repeated key 
 
 | Keyword | Action |
 |---|---|
-| `STOP`, `STOPALL`, `UNSUBSCRIBE`, `CANCEL`, `END`, `QUIT`, `ALTO`, `PARAR`, `CANCELAR` | `applyStop(From, now)` |
+| `STOP`, `STOPALL`, `UNSUBSCRIBE`, `CANCEL`, `END`, `QUIT`, `OPTOUT`, `REVOKE`, `ALTO`, `PARAR`, `CANCELAR` | `applyStop(From, now)` |
 | `START`, `UNSTOP`, `YES` | `applyStart(From, now)` |
 | anything else (`HELP` included) | nothing |
 
@@ -340,6 +354,10 @@ Opt-Out sends the STOP/START/HELP replies itself. If applying the change fails t
 `500`; the log has the error class name only. Twilio does not retry it, but Twilio Advanced
 Opt-Out still blocks sends to that phone, and the sender treats error 21610 as a STOP
 (`applyStop`), so the opt-out is recorded on the next send.
+
+Note for Plan 07 (profile copy): a customer who opted out by text and then ticks SMS again in the
+profile gets consent `true`, but Twilio still blocks the phone; the next send fails with 21610 and
+turns consent off again. They must text START to the shop number. The profile should say so.
 
 **`POST /v1/webhooks/twilio/status`** (set per message by the sender as the status callback). Finds
 the `notification_log` row by `provider_message_id` = `MessageSid`:

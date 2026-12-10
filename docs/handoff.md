@@ -31,7 +31,7 @@ Last update: 2026-12-10 · Plan 06 implemented on `feat/mvp-06-notifications`; f
   (`docs/superpowers/plans/2026-11-18-mvp/06-notifications-sms.md`, API docs `docs/api/notifications.md`): EN/ES
   templates, SMS providers (console, Twilio Messaging, fake), consent capture and views, outbox dispatcher,
   sender with rechecks and retries, reminders by DB polling, Twilio inbound (STOP/START) and status webhooks,
-  Google link notice (SMS + email), privacy on `DELETE /me`. Rulings R1-R18 are in the plan.
+  Google link notice (SMS + email), privacy on `DELETE /me`. Rulings R1-R24 are in the plan.
 
 ## Next
 
@@ -60,10 +60,15 @@ Last update: 2026-12-10 · Plan 06 implemented on `feat/mvp-06-notifications`; f
   `TWILIO_MESSAGING_SERVICE_SID`; set `API_PUBLIC_URL`; set the inbound webhook URL
   `https://<api>/v1/webhooks/twilio/inbound` in the Messaging Service (check menu names in the console;
   see `docs/api/notifications.md`); enable Advanced Opt-Out; set `TRUST_PROXY` correctly in production;
-  turn on `SMS_NOTIFICATIONS_ENABLED=true` only after approval. The Prisma pool must allow at least 2 connections.
+  turn on `SMS_NOTIFICATIONS_ENABLED=true` only after approval (while it is `false`, due SMS rows are dropped as
+  `SKIPPED` `disabled`, never sent later: turning it on sends no backlog, ruling R20). The Prisma pool must allow at
+  least 2 connections. Servers running the workers must be NTP-synced (the send claim uses each process's clock).
 - **Owner questions (Plan 06):** the ES copy "reservado"/"listo" does not agree with female or plural pets;
   a reschedule inside 24 h sends "changed" plus a new reminder (R14); STOP then START from a never-opted-in
-  customer ends opted in (R15).
+  customer ends opted in (R15); `CANCEL`/`CANCELAR` are opt-out keywords, so a customer who replies "CANCELAR"
+  to cancel a booking is unsubscribed from every shop and the booking is not cancelled (copy or keyword decision);
+  the first SMS a customer gets may have no STOP line (walk-in, or consent given after booking): decide on an
+  opt-in confirmation SMS or appending STOP to the first message.
 - **Name and domain (owner, 2026-12-03):** the product name is **Wagcast**. The owner bought `wagcast.com`
   (primary) and `wagcast.app` (redirects to the primary). Before launch: rename the "Grooming" placeholder in product
   copy (code package names stay `@grooming/*`). Both domains are on Cloudflare (2026-12-03). The static
@@ -136,6 +141,13 @@ Last update: 2026-12-10 · Plan 06 implemented on `feat/mvp-06-notifications`; f
   - the reminder candidate query has no dedicated index (fine at MVP size);
   - a crash after Twilio accepted a message can resend it about 2 minutes later;
   - a status callback that arrives before `providerMessageId` is stored is dropped.
+  - `DELETE /me` can deadlock with the dispatcher (FK `FOR KEY SHARE` on the customer vs the outbox delete):
+    Postgres aborts one side; `DELETE /me` reruns once (R24), the dispatcher retries next tick; a second abort of
+    `DELETE /me` answers 409 `CONFLICT` (watch for it in logs once live);
+  - the kill switch drops due SMS rows as `SKIPPED` `disabled` (R20): turning it off during an incident loses
+    those notices for good, by design;
+  - Plan 07 profile copy: a customer who opted out by text and re-ticks SMS in the profile is turned off again on
+    the next send (Twilio still blocks); they must text START.
 - Plan 07: Turnstile on anonymous `POST /holds` (security-quality.md, "(call)"; anonymous holds can squat slots at
   20 per IP per 10 min); and from 04a (accept or polish): feature-off routes answer 400/401 before 404; empty `Authorization`
   counts as anonymous on `/availability`; `"unknown"` client IPs share one rate-limit bucket.

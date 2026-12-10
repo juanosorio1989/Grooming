@@ -6,6 +6,7 @@ import { APPOINTMENT_VIEW_INCLUDE, appointmentStartsAt, toAppointmentView } from
 import { AppointmentsService } from "../booking/appointments.service.js";
 import { HoldReleaseService } from "../booking/hold-release.service.js";
 import { MEDIA_PURGE_EVENT } from "../media/media-purge.worker.js";
+import { retryOnTxConflict } from "../common/pg-error.js";
 import { latestSmsConsent } from "../notifications/consent.service.js";
 import { StorageService } from "../media/storage.service.js";
 import { PET_AUDIT_PII_KEYS, PetsService, withVaccines } from "../pets/pets.service.js";
@@ -130,8 +131,10 @@ export class AccountService {
    * appointments and their visits (locked by the updates below). Customer writes (holds,
    * bookings, identities) take the customer lock first, so they serialize with this. Visit
    * writes (check-in: appointment → visits → pet_vaccine → pet) and vaccine updates
-   * (pet → pet_vaccine) take some of these rows in another order, so a race with them can
-   * deadlock: Postgres aborts one transaction (`40P01`), which answers 409 `CONFLICT`
+   * (pet → pet_vaccine) take some of these rows in another order, and the notification
+   * dispatcher's log insert takes a `FOR KEY SHARE` lock on the customer row, so a race with them
+   * can deadlock: Postgres aborts one transaction (`40P01`, or `40001`). The whole transaction is
+   * then run once more (ruling R24, `retryOnTxConflict`); a second abort answers 409 `CONFLICT`
    * (`isTxConflict`) and the client retries. Deleted customer → 401.
    *
    * 1. Not-yet-started appointments of the customer: HELD → released (`HOLD_RELEASED`, by
@@ -159,7 +162,13 @@ export class AccountService {
   async delete(p: AccessClaims, ip: string | null): Promise<void> {
     const orgId = await this.tenancy.getOrgId();
     const customerId = p.sub;
-    await this.prisma.$transaction(async (tx) => {
+    // Ruling R24: a deadlock with a concurrent writer (e.g. the notification dispatcher inserting a
+    // log row that references this customer) aborts one side; this side retries once.
+    await retryOnTxConflict(() => this.deleteInTx(orgId, customerId, ip));
+  }
+
+  private deleteInTx(orgId: string, customerId: string, ip: string | null): Promise<void> {
+    return this.prisma.$transaction(async (tx) => {
       const now = new Date();
       await assertActiveCustomer(tx, orgId, customerId, "update");
 

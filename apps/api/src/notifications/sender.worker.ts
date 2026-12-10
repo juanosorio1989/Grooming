@@ -8,6 +8,7 @@ import { MAILER, type Mailer } from "../mail/mailer.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { TrackingLinkService } from "../tracking/tracking-link.service.js";
 import { ConsentService } from "./consent.service.js";
+import { appointmentVars } from "./notification-vars.js";
 import { isRelevant, type RelevanceState } from "./relevance.js";
 import { localHourAt, REMINDER_KIND_OF, reminderStillSendable, type ReminderKind } from "./reminder-window.js";
 import {
@@ -20,10 +21,11 @@ import {
 } from "./sms-provider.js";
 import { renderLinkNoticeEmail, renderSms, type SmsTemplateKey, type TemplateVars } from "./templates.js";
 import { trackingUrl } from "./tracking-url.js";
+import { errTag } from "./err-tag.js";
 
 const BATCH = 20;
 const MIN_MS = 60_000;
-/** A row older than this is dropped (`stale`), so a backlog never goes out late (or when the kill switch turns on). */
+/** A row older than this is dropped (`stale`), so a backlog never goes out late. */
 const STALE_MS = 48 * 60 * MIN_MS;
 /** The claim: `next_attempt_at = now + 2 min` before sending, so a crash mid-run does not resend at once. */
 const CLAIM_MS = 2 * MIN_MS;
@@ -35,6 +37,8 @@ const SEND_WINDOW_MS = CLAIM_MS - 30_000;
 /** Retry delay after failed attempt 1, 2, 3, 4; the 5th failure is final. */
 const BACKOFF_MIN = [1, 5, 15, 60] as const;
 const MAX_ATTEMPTS = 5;
+/** Tries of the final SENT write: a DB blip after the provider accepted the message must not cause a resend. */
+const SENT_WRITE_TRIES = 3;
 
 const TEMPLATE_KEYS: ReadonlySet<string> = new Set<SmsTemplateKey>([
   "appointment.confirmed",
@@ -48,6 +52,8 @@ const TEMPLATE_KEYS: ReadonlySet<string> = new Set<SmsTemplateKey>([
   "customer.identity_linked",
 ]);
 const VISIT_TEMPLATES: ReadonlySet<SmsTemplateKey> = new Set(["visit.received", "visit.eta_changed", "visit.ready"]);
+/** Templates whose times and pets are rebuilt from the current appointment at send time (ruling R21). */
+const FRESH_APPOINTMENT: ReadonlySet<SmsTemplateKey> = new Set(["appointment.confirmed", "appointment.changed"]);
 /** SMS templates without a tracking link. */
 const NO_LINK: ReadonlySet<SmsTemplateKey> = new Set(["appointment.cancelled", "customer.identity_linked"]);
 
@@ -69,7 +75,7 @@ interface ClaimedRow {
 export interface SendRunResult {
   /** Rows marked SENT. */
   sent: number;
-  /** Rows marked SKIPPED (stale, customer deleted, no consent, not relevant, start changed, no link). */
+  /** Rows marked SKIPPED (customer deleted, stale, disabled, no consent, not relevant, superseded, start changed, window closed, no link). */
   skipped: number;
   /** Send attempts that failed: rows marked FAILED, or left QUEUED for a retry. */
   failed: number;
@@ -92,14 +98,16 @@ type Outcome =
  * and commits. Rows are then rechecked and sent with no row lock held, and each result is written
  * by id `WHERE status = 'QUEUED'`. Another run cannot take a claimed row before the claim expires,
  * and no send starts later than 90 s (wall clock) after the run began, checked again right before
- * each provider or mailer call. While `SMS_NOTIFICATIONS_ENABLED` is
- * false, non-stale SMS rows are not claimed at all (untouched).
+ * each provider or mailer call. The claim uses this process's clock: servers must be NTP-synced.
  *
- * Per row, in order: stale (created > 48 h ago) → SKIPPED; customer deleted → SKIPPED; SMS without
- * consent → SKIPPED; state no longer relevant (`isRelevant`), a reminder whose start changed, or a
- * reminder past its window or outside 08:00–21:00 location time (`window_closed`) → SKIPPED; no
- * tracking link → SKIPPED; then render and send. Logs carry the row id, template key,
- * status and error code only: never a phone, an email, a body or `vars`.
+ * Per row, in order: customer deleted or missing → SKIPPED (scrubbed); stale (created > 48 h ago)
+ * → SKIPPED; SMS while `SMS_NOTIFICATIONS_ENABLED` is false → SKIPPED `disabled` (ruling R20: the
+ * kill switch drops, never holds); SMS without consent → SKIPPED; state no longer relevant
+ * (`isRelevant`), an ETA notice whose time is no longer the visit's notified ETA (`superseded`), a
+ * reminder whose start changed, or a reminder past its window or outside 08:00–21:00 location time
+ * (`window_closed`) → SKIPPED; no tracking link → SKIPPED; then render and send. Confirmations and
+ * change notices are rendered with the appointment's current times and pets (ruling R21). Logs
+ * carry the row id, template key, status and error code only: never a phone, an email, a body or `vars`.
  */
 @Injectable()
 export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdown {
@@ -172,7 +180,7 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
         this.logger.log(`Notification send: ${r.sent} sent, ${r.skipped} skipped, ${r.failed} failed`);
       }
     } catch (err) {
-      this.logger.error("Notification send run failed", (err as Error).stack);
+      this.logger.error(`Notification send run failed (${errTag(err)})`);
     } finally {
       this.running = false;
     }
@@ -180,18 +188,14 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
 
   /** Short transaction: advisory lock, pick due rows `FOR UPDATE SKIP LOCKED`, push `next_attempt_at` by the claim, commit. */
   private claim(now: Date): Promise<ClaimedRow[]> {
-    const smsEnabled = this.env.SMS_NOTIFICATIONS_ENABLED;
-    const staleBefore = new Date(now.getTime() - STALE_MS);
     const claimUntil = new Date(now.getTime() + CLAIM_MS);
     return this.prisma.$transaction(async (tx) => {
       const lock = await tx.$queryRaw<{ locked: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtext('notify-send')) AS locked`;
       if (lock[0]?.locked !== true) return [];
-      // Kill switch off: SMS rows are not claimed (left untouched) unless stale, so they are dropped.
       return tx.$queryRaw<ClaimedRow[]>`
         WITH due AS (
           SELECT id FROM notification_log
           WHERE status = 'QUEUED' AND next_attempt_at <= ${now}
-            AND (${smsEnabled} OR channel <> 'SMS' OR created_at < ${staleBefore})
           ORDER BY created_at, id
           LIMIT ${BATCH}
           FOR UPDATE SKIP LOCKED
@@ -206,13 +210,8 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
 
   /** The rechecks, then the send. No row lock is held here. */
   private async process(row: ClaimedRow, now: Date, deadline: number): Promise<Outcome> {
-    if (row.created_at.getTime() < now.getTime() - STALE_MS) return { kind: "skipped", error: "stale" };
-    if (row.channel === "SMS" && !this.env.SMS_NOTIFICATIONS_ENABLED) return { kind: "hold" }; // not claimed; defensive
-    if (row.channel !== "SMS" && row.channel !== "EMAIL") return { kind: "failed", error: "unsupported_channel", retry: false };
-    if (!TEMPLATE_KEYS.has(row.template_key)) return { kind: "failed", error: "unknown_template", retry: false };
-    const key = row.template_key as SmsTemplateKey;
     const orgId = row.organization_id;
-
+    // First, so any late row of a deleted customer is scrubbed (ruling R23), whatever else applies.
     const customer =
       row.customer_id === null
         ? null
@@ -221,14 +220,28 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
             select: { id: true, phoneE164: true, deletedAt: true },
           });
     if (!customer || customer.deletedAt !== null) return { kind: "skipped", error: "customer_deleted" };
+    if (row.created_at.getTime() < now.getTime() - STALE_MS) return { kind: "skipped", error: "stale" };
+    // Ruling R20: the kill switch drops SMS rows, so turning it on never sends a backlog.
+    if (row.channel === "SMS" && !this.env.SMS_NOTIFICATIONS_ENABLED) return { kind: "skipped", error: "disabled" };
+    if (row.channel !== "SMS" && row.channel !== "EMAIL") return { kind: "failed", error: "unsupported_channel", retry: false };
+    if (!TEMPLATE_KEYS.has(row.template_key)) return { kind: "failed", error: "unknown_template", retry: false };
+    const key = row.template_key as SmsTemplateKey;
 
     if (row.channel === "SMS" && !(await this.consent.smsConsent(this.prisma, orgId, customer.id))) {
       return { kind: "skipped", error: "no_consent" };
     }
 
     const vars = asVars(row.vars);
-    const state = await this.state(row, key);
+    const { state, fresh, etaNotifiedEta } = await this.state(row, key);
     if (!isRelevant(key, { customerDeleted: false, ...state }, now)) return { kind: "skipped", error: "not_relevant" };
+    if (FRESH_APPOINTMENT.has(key)) {
+      // Ruling R21: never render a time the appointment no longer has.
+      if (!fresh) return { kind: "skipped", error: "not_relevant" };
+      Object.assign(vars, fresh);
+    }
+    if (key === "visit.eta_changed" && (etaNotifiedEta == null || vars.readyAt !== etaNotifiedEta.toISOString())) {
+      return { kind: "skipped", error: "superseded" };
+    }
     const reminderKind = REMINDER_KIND_OF[key];
     if (reminderKind !== undefined) {
       if (typeof vars.startsAtEpoch !== "number" || vars.startsAtEpoch !== state.appointment?.startsAt?.getTime()) {
@@ -305,22 +318,46 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
     }
   }
 
-  /** The current state `isRelevant` needs for this template, read fresh. Missing rows → null (never relevant). */
-  private async state(row: ClaimedRow, key: SmsTemplateKey): Promise<Omit<RelevanceState, "customerDeleted">> {
-    if (key === "customer.identity_linked") return {};
+  /**
+   * The current state `isRelevant` needs for this template, read fresh. Missing rows → null (never
+   * relevant). Also, for confirmations and change notices, the vars rebuilt from the current
+   * appointment (`fresh`, as the dispatcher builds them; null without a start or a named pet), and
+   * for visit notices the visit's current `eta_notified_eta`.
+   */
+  private async state(
+    row: ClaimedRow,
+    key: SmsTemplateKey,
+  ): Promise<{ state: Omit<RelevanceState, "customerDeleted">; fresh?: TemplateVars | null; etaNotifiedEta?: Date | null }> {
+    if (key === "customer.identity_linked") return { state: {} };
     if (VISIT_TEMPLATES.has(key)) {
       const visitId = row.outbox_event_id === null ? null : await this.visitIdOf(row.outbox_event_id, row.organization_id);
-      if (visitId === null) return { visit: null };
-      const visit = await this.prisma.petVisit.findFirst({ where: { id: visitId, organizationId: row.organization_id }, select: { status: true } });
-      return { visit: visit ?? null };
+      if (visitId === null) return { state: { visit: null } };
+      const visit = await this.prisma.petVisit.findFirst({
+        where: { id: visitId, organizationId: row.organization_id },
+        select: { status: true, etaNotifiedEta: true },
+      });
+      return { state: { visit: visit ? { status: visit.status } : null }, etaNotifiedEta: visit?.etaNotifiedEta ?? null };
     }
-    if (row.appointment_id === null) return { appointment: null };
+    if (row.appointment_id === null) return { state: { appointment: null } };
     const appt = await this.prisma.appointment.findFirst({
       where: { id: row.appointment_id, organizationId: row.organization_id },
-      select: { status: true, bookingMode: true, dropOffAt: true, segments: { select: { stage: true, startsAt: true, occupies: true } } },
+      select: {
+        status: true,
+        bookingMode: true,
+        dropOffAt: true,
+        estimatedReadyAt: true,
+        location: { select: { name: true, timezone: true } },
+        segments: { select: { stage: true, startsAt: true, occupies: true } },
+        petVisits: { orderBy: { position: "asc" }, select: { pet: { select: { name: true } } } },
+      },
     });
-    if (!appt) return { appointment: null };
-    return { appointment: { status: appt.status, startsAt: appointmentStartsAt(appt, appt.segments) } };
+    if (!appt) return { state: { appointment: null } };
+    const startsAt = appointmentStartsAt(appt, appt.segments);
+    const state = { appointment: { status: appt.status, startsAt } };
+    if (!FRESH_APPOINTMENT.has(key)) return { state };
+    const fresh = appointmentVars(appt.location, appt.petVisits, startsAt);
+    if (fresh !== null) fresh.readyAt = appt.bookingMode === "DROP_OFF" ? (appt.estimatedReadyAt?.toISOString() ?? null) : null;
+    return { state, fresh };
   }
 
   /** The visit a visit notice is about: the source outbox event's `visitId`. */
@@ -350,7 +387,7 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
         break;
       case "skipped":
         data = { status: "SKIPPED", error: o.error, nextAttemptAt: null };
-        // Ruling R17: a row queued after DELETE /me (or that it missed) keeps no personal data.
+        // Rulings R17 and R23: a row queued after DELETE /me (or that it missed) keeps no personal data.
         if (o.error === "customer_deleted") data = { ...data, vars: {}, customerId: null };
         break;
       case "failed": {
@@ -363,7 +400,18 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
         break;
       }
     }
-    const { count } = await this.prisma.notificationLog.updateMany({ where: { id: row.id, status: "QUEUED" }, data });
+    // Ruling R23: a link notice's email addresses are not kept after use (as R18 for its outbox payload).
+    if (row.template_key === "customer.identity_linked" && data.status !== "QUEUED") data = { ...data, vars: {} };
+    const write = () => this.prisma.notificationLog.updateMany({ where: { id: row.id, status: "QUEUED" }, data });
+    let count: number;
+    if (o.kind === "sent") {
+      // The message is out: retry the write so a DB blip does not leave the row to be sent again after the claim.
+      count = await retry(write, SENT_WRITE_TRIES, (n, err) =>
+        this.logger.warn(`Notification ${row.id} (${row.template_key}): recording SENT failed (${errTag(err)}), try ${n}/${SENT_WRITE_TRIES}`),
+      ).then((r) => r.count);
+    } else {
+      ({ count } = await write());
+    }
     if (count === 0 && o.kind === "sent") {
       // The message went out but the row changed meanwhile (e.g. skipped by DELETE /me): keep its
       // status, but record the provider id and time so the delivery status callback can match it.
@@ -375,6 +423,18 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
       this.logger.log(`Notification ${row.id} (${row.template_key}): attempt ${data.attempts ?? 0}/${MAX_ATTEMPTS} failed (${data.error ?? ""}); retry scheduled`);
     } else {
       this.logger.log(`Notification ${row.id} (${row.template_key}): ${data.status}${data.error ? ` ${data.error}` : ""}`);
+    }
+  }
+}
+
+/** `fn`, tried up to `tries` times; `onError(try, err)` before each retry; the last error is thrown. */
+async function retry<T>(fn: () => Promise<T>, tries: number, onError: (n: number, err: unknown) => void): Promise<T> {
+  for (let n = 1; ; n++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (n >= tries) throw err;
+      onError(n, err);
     }
   }
 }

@@ -11,6 +11,8 @@ export interface RelevanceState {
 }
 
 const ETA_STATUSES: ReadonlySet<PetVisitStatus> = new Set(["RECEIVED", "IN_PROGRESS"]);
+/** The pet is in the shop: a "received" notice still means something. */
+const IN_SHOP_STATUSES: ReadonlySet<PetVisitStatus> = new Set(["RECEIVED", "IN_PROGRESS", "READY"]);
 
 /**
  * The event table's enqueue rule (`docs/api/notifications.md#events`): whether a message of `key`
@@ -26,15 +28,16 @@ export function isRelevant(key: SmsTemplateKey, s: RelevanceState, now: Date): b
   switch (key) {
     case "appointment.confirmed":
     case "appointment.changed":
-      // IN_SHOP moves are covered by the ETA notice.
-      return appt?.status === "BOOKED";
+      // IN_SHOP moves are covered by the ETA notice; a start already past is old news (ruling R21).
+      return appt?.status === "BOOKED" && startsInFuture;
     case "appointment.reminder_24h":
     case "appointment.reminder_2h":
       return appt?.status === "BOOKED" && startsInFuture;
     case "appointment.cancelled":
       return appt?.status === "CANCELLED" && startsInFuture;
     case "visit.received":
-      return visit !== null && visit.status !== "CANCELLED";
+      // Ruling R21: not once the pet is picked up (or the visit never started).
+      return visit !== null && IN_SHOP_STATUSES.has(visit.status);
     case "visit.eta_changed":
       return visit !== null && ETA_STATUSES.has(visit.status);
     case "visit.ready":

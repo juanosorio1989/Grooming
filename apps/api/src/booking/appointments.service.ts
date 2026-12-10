@@ -237,7 +237,7 @@ export class AppointmentsService {
    * own segments, booking mode, `validatePlan` (`verdictError`). Then one
    * transaction: lock the row `FOR UPDATE` → release expired holds → re-check
    * BOOKED (409 CONFLICT) → `PlanWriter.replace` → booking mode, manageVersion
-   * + 1 → outbox `appointment.changed` → audit `opts.action` with before/after
+   * + 1 → outbox `appointment.changed` when the start or the ready time changed (ruling R22) → audit `opts.action` with before/after
    * times and `override`. A lost race is 23P01 → 409 SLOT_TAKEN and nothing changes.
    */
   async replaceSlot(id: string, view: SlotView, opts: ReplaceSlotOptions): Promise<AppointmentView> {
@@ -279,7 +279,10 @@ export class AppointmentsService {
       // Old segments are deleted before the new ones go in; a lost race (23P01) rolls both back.
       const times = await this.planWriter.replace(tx, id, { orgId, locationId: location.id, slot, pets, prices: rows.prices });
       await tx.appointment.update({ where: { id }, data: { bookingMode: slot.bookingMode, manageVersion: { increment: 1 } } });
-      await tx.outboxEvent.create({ data: { organizationId: orgId, type: APPOINTMENT_CHANGED_EVENT, payload: { appointmentId: id } } });
+      // Ruling R22: no "changed" SMS when the start and the ready time the owner sees are the same.
+      if (times.before.startsAt !== times.after.startsAt || times.before.readyAt !== times.after.readyAt) {
+        await tx.outboxEvent.create({ data: { organizationId: orgId, type: APPOINTMENT_CHANGED_EVENT, payload: { appointmentId: id } } });
+      }
       await this.audit.record(
         {
           orgId,
