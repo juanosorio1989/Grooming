@@ -37,23 +37,38 @@ function intlLocale(locale: Locale): string {
   return locale === "es" ? "es-US" : "en-US";
 }
 
+// Some ICU builds put U+202F or U+00A0 before AM/PM. Those characters force UCS-2 encoding and
+// double the SMS cost, so they are normalized to a plain space.
+export function normalizeSpaces(text: string): string {
+  return text.replace(/[\u202F\u00A0]/g, " ");
+}
+
+// Spanish uses the singular article for 1 o'clock ("a la 1:30"), plural otherwise ("a las 2:30").
+function esArticle(time: string): string {
+  return /^1:/.test(time) ? "la" : "las";
+}
+
 function formatWhen(iso: string, locale: Locale, timeZone: string): string {
-  return new Intl.DateTimeFormat(intlLocale(locale), {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZone,
-  }).format(new Date(iso));
+  return normalizeSpaces(
+    new Intl.DateTimeFormat(intlLocale(locale), {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZone,
+    }).format(new Date(iso)),
+  );
 }
 
 function formatTime(iso: string, locale: Locale, timeZone: string): string {
-  return new Intl.DateTimeFormat(intlLocale(locale), {
-    hour: "numeric",
-    minute: "2-digit",
-    timeZone,
-  }).format(new Date(iso));
+  return normalizeSpaces(
+    new Intl.DateTimeFormat(intlLocale(locale), {
+      hour: "numeric",
+      minute: "2-digit",
+      timeZone,
+    }).format(new Date(iso)),
+  );
 }
 
 function joinNames(names: string[], locale: Locale): string {
@@ -64,6 +79,11 @@ function joinNames(names: string[], locale: Locale): string {
 }
 
 export function renderSms(key: SmsTemplateKey, locale: Locale, v: TemplateVars): string {
+  // Spanish times end in "a.m."/"p.m." and the copy adds a sentence period: collapse the double dot.
+  return renderRaw(key, locale, v).replace(/\.\.(?=\s|$)/g, ".");
+}
+
+function renderRaw(key: SmsTemplateKey, locale: Locale, v: TemplateVars): string {
   const es = locale === "es";
   const shop = v.shop;
   const pets = (): string => joinNames(v.petNames ?? [], locale);
@@ -72,7 +92,7 @@ export function renderSms(key: SmsTemplateKey, locale: Locale, v: TemplateVars):
   const link = (): string => need(v.link, "link");
   const ready = (): string => formatTime(need(v.readyAt, "readyAt"), locale, v.timezone);
   const readySentence = (): string =>
-    v.readyAt ? (es ? ` Listo hacia las ${ready()}.` : ` Ready around ${ready()}.`) : "";
+    v.readyAt ? (es ? ` Listo hacia ${esArticle(ready())} ${ready()}.` : ` Ready around ${ready()}.`) : "";
   const pet = (): string => need(v.petName, "petName");
 
   switch (key) {
@@ -86,7 +106,7 @@ export function renderSms(key: SmsTemplateKey, locale: Locale, v: TemplateVars):
         : `Wagcast: Reminder: ${pets()} at ${shop} tomorrow, ${when()}. Details: ${link()}`;
     case "appointment.reminder_2h":
       return es
-        ? `Wagcast: ¡Hasta pronto! ${pets()} en ${shop} hoy a las ${time()}. Detalles: ${link()}`
+        ? `Wagcast: ¡Hasta pronto! ${pets()} en ${shop} hoy a ${esArticle(time())} ${time()}. Detalles: ${link()}`
         : `Wagcast: See you soon! ${pets()} at ${shop} today at ${time()}. Details: ${link()}`;
     case "appointment.changed":
       return es
@@ -102,7 +122,7 @@ export function renderSms(key: SmsTemplateKey, locale: Locale, v: TemplateVars):
         : `Wagcast: ${pet()} is checked in at ${shop}. Follow the visit: ${link()}`;
     case "visit.eta_changed":
       return es
-        ? `Wagcast: ${pet()} tardará un poco más en ${shop}. Nueva hora de recogida: hacia las ${ready()}. ${link()}`
+        ? `Wagcast: ${pet()} tardará un poco más en ${shop}. Nueva hora de recogida: hacia ${esArticle(ready())} ${ready()}. ${link()}`
         : `Wagcast: ${pet()} is taking a bit longer at ${shop}. New pickup time around ${ready()}. ${link()}`;
     case "visit.ready":
       return es

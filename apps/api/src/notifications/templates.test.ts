@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  normalizeSpaces,
   renderLinkNoticeEmail,
   renderSms,
   type SmsTemplateKey,
@@ -72,6 +73,30 @@ describe("renderSms", () => {
     const vars = { ...v, petNames: ["Max", "Luna", "Rex"] };
     expect(renderSms("appointment.reminder_24h", "en", vars)).toContain("Max, Luna and Rex");
     expect(renderSms("appointment.reminder_24h", "es", vars)).toContain("Max, Luna y Rex");
+  });
+
+  it("reminder_2h ES renders exactly", () => {
+    expect(renderSms("appointment.reminder_2h", "es", v)).toBe(
+      "Wagcast: ¡Hasta pronto! Max y Luna en Happy Paws Grooming hoy a las 10:00 a.m. Detalles: https://wagcast.com/t/v1.x.y.z",
+    );
+  });
+
+  it("Spanish uses the singular article at 1 o'clock", () => {
+    const oneOclock = { ...v, startsAt: "2026-12-12T18:00:00Z" };
+    expect(renderSms("appointment.reminder_2h", "es", oneOclock)).toContain("hoy a la 1:00 p.m.");
+    expect(renderSms("appointment.confirmed", "es", v)).toContain("Listo hacia la 1:30 p.m.");
+    expect(renderSms("visit.eta_changed", "es", v)).toContain("hacia la 1:30 p.m.");
+    expect(renderSms("appointment.changed", "es", { ...v, readyAt: "2026-12-12T19:30:00Z" })).toContain(
+      "Listo hacia las 2:30 p.m.",
+    );
+  });
+
+  it("throws when a required variable is missing", () => {
+    expect(() => renderSms("visit.ready", "en", { ...v, link: undefined })).toThrow("template variable missing: link");
+  });
+
+  it("normalizeSpaces replaces U+202F and U+00A0 with a plain space", () => {
+    expect(normalizeSpaces("10:00\u202FAM 1:30\u00A0PM")).toBe("10:00 AM 1:30 PM");
   });
 
   it("lengths stay within budget", () => {
