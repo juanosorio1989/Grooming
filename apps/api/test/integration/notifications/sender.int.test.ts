@@ -1,0 +1,496 @@
+import { Logger } from "@nestjs/common";
+import type { AppointmentStatus, NotificationChannel, PetVisitStatus, Prisma } from "@prisma/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { VISIT_READY_EVENT } from "../../../src/visits/report-publish.js";
+import { ConsoleMailer } from "../../../src/mail/console.mailer.js";
+import { MAILER } from "../../../src/mail/mailer.js";
+import { FakeSmsProvider } from "../../../src/notifications/fake-sms.provider.js";
+import { SenderWorker } from "../../../src/notifications/sender.worker.js";
+import {
+  SMS_PROVIDER,
+  SmsInvalidRecipientError,
+  SmsOptedOutError,
+  SmsRejectedError,
+  SmsUnavailableError,
+} from "../../../src/notifications/sms-provider.js";
+import { TrackingLinkService } from "../../../src/tracking/tracking-link.service.js";
+import { createIntegrationApp, resetState } from "../app.js";
+import { seedFixture, type Fixture } from "../helpers.js";
+
+const TZ = "America/New_York";
+const PHONE = "+13055550100";
+const API = "https://api.example.test";
+/** The `now` passed to the worker; seeded times are relative to it, never to the real clock. */
+const NOW = new Date("2026-12-01T12:00:00.000Z");
+const DROP_OFF = new Date("2026-12-02T14:00:00.000Z");
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const ENABLED = { SMS_NOTIFICATIONS_ENABLED: "true", API_PUBLIC_URL: API };
+
+describe("notification sender (notification_log → SMS / email)", () => {
+  let ctx: Awaited<ReturnType<typeof createIntegrationApp>>;
+  let f: Fixture;
+  let worker: SenderWorker;
+  let sms: FakeSmsProvider;
+  let mailer: ConsoleMailer;
+
+  async function boot(env: Record<string, string>): Promise<void> {
+    ctx = await createIntegrationApp({ env });
+    worker = ctx.app.get(SenderWorker);
+    sms = ctx.app.get<FakeSmsProvider>(SMS_PROVIDER);
+    sms.reset();
+    mailer = ctx.app.get<ConsoleMailer>(MAILER);
+    mailer.sent.length = 0;
+  }
+
+  beforeEach(async () => {
+    await boot(ENABLED);
+    await resetState(ctx.prisma, ctx.redis);
+    f = await seedFixture(ctx.prisma);
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await ctx?.close();
+  });
+
+  /** Appends an SMS consent row for a customer (default: the fixture's), `at` defaults to 2 h before NOW. */
+  async function consent(granted: boolean, o: { orgId?: string; customerId?: string; at?: Date } = {}): Promise<void> {
+    await ctx.prisma.notificationConsent.create({
+      data: {
+        organizationId: o.orgId ?? f.orgId,
+        customerId: o.customerId ?? f.customerId,
+        channel: "SMS",
+        granted,
+        source: granted ? "BOOKING_FORM" : "INBOUND_STOP",
+        changedAt: o.at ?? new Date(NOW.getTime() - 2 * HOUR),
+      },
+    });
+  }
+
+  /** A DROP_OFF appointment of the fixture's customer with one visit (the fixture's pet). */
+  async function seedAppt(o: { status?: AppointmentStatus; visitStatus?: PetVisitStatus; dropOffAt?: Date | null } = {}) {
+    const appt = await ctx.prisma.appointment.create({
+      data: {
+        organizationId: f.orgId,
+        locationId: f.locationId,
+        customerId: f.customerId,
+        status: o.status ?? "BOOKED",
+        source: "ONLINE",
+        bookingMode: "DROP_OFF",
+        dropOffAt: o.dropOffAt === undefined ? DROP_OFF : o.dropOffAt,
+      },
+    });
+    const visit = await ctx.prisma.petVisit.create({
+      data: {
+        organizationId: f.orgId,
+        appointmentId: appt.id,
+        petId: f.petId,
+        position: 0,
+        status: o.visitStatus ?? "BOOKED",
+        sizeClassAtBooking: "M",
+        coatTypeAtBooking: "SMOOTH",
+        priceCentsQuoted: 4000,
+      },
+    });
+    return { appointmentId: appt.id, visitId: visit.id };
+  }
+
+  interface RowOpts {
+    templateKey?: string;
+    channel?: NotificationChannel;
+    appointmentId?: string | null;
+    customerId?: string | null;
+    vars?: Prisma.InputJsonObject;
+    createdAt?: Date;
+    nextAttemptAt?: Date;
+    outboxEventId?: string | null;
+    dedupeKey?: string;
+    orgId?: string;
+  }
+
+  let seq = 0;
+  /** A QUEUED log row, created 1 min before NOW and due at NOW unless overridden. */
+  async function queue(o: RowOpts = {}): Promise<string> {
+    seq += 1;
+    const channel = o.channel ?? "SMS";
+    const row = await ctx.prisma.notificationLog.create({
+      data: {
+        organizationId: o.orgId ?? f.orgId,
+        appointmentId: o.appointmentId ?? null,
+        customerId: o.customerId === undefined ? f.customerId : o.customerId,
+        templateKey: o.templateKey ?? "appointment.confirmed",
+        locale: "en",
+        channel,
+        provider: channel === "SMS" ? "fake" : "email",
+        status: "QUEUED",
+        dedupeKey: o.dedupeKey ?? `test:${seq}:${channel}`,
+        vars: o.vars ?? { shop: "Main", timezone: TZ, petNames: ["Max"], startsAt: DROP_OFF.toISOString(), readyAt: null },
+        nextAttemptAt: o.nextAttemptAt ?? NOW,
+        outboxEventId: o.outboxEventId ?? null,
+        createdAt: o.createdAt ?? new Date(NOW.getTime() - MIN),
+      },
+    });
+    return row.id;
+  }
+
+  const log = (id: string) => ctx.prisma.notificationLog.findUniqueOrThrow({ where: { id } });
+
+  async function queueConfirmed(): Promise<{ id: string; appointmentId: string }> {
+    const { appointmentId } = await seedAppt();
+    return { id: await queue({ appointmentId }), appointmentId };
+  }
+
+  it('sends a QUEUED confirmed row: body starts with "Wagcast:", contains /t/ link, status SENT with providerMessageId', async () => {
+    await consent(true);
+    const { id } = await queueConfirmed();
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 0, failed: 0 });
+
+    expect(sms.sent).toHaveLength(1);
+    const msg = sms.sent[0]!;
+    expect(msg.to).toBe(PHONE);
+    expect(msg.body.startsWith("Wagcast:")).toBe(true);
+    expect(msg.body).toMatch(/http:\/\/localhost:3000\/t\/v1\.[0-9a-f-]{36}\.\d+\.[A-Za-z0-9_-]{43}/);
+    expect(msg.statusCallbackUrl).toBe(`${API}/v1/webhooks/twilio/status`);
+    expect(await log(id)).toMatchObject({ status: "SENT", providerMessageId: "fake-1", attempts: 1, sentAt: NOW, error: null, nextAttemptAt: null });
+  });
+
+  it("no status callback when API_PUBLIC_URL is unset", async () => {
+    await ctx.close();
+    await boot({ SMS_NOTIFICATIONS_ENABLED: "true" });
+    await consent(true);
+    await queueConfirmed();
+
+    await worker.runOnce(NOW);
+
+    expect(sms.sent).toHaveLength(1);
+    expect(sms.sent[0]!.statusCallbackUrl).toBeNull();
+  });
+
+  it("flag off leaves rows QUEUED and sends nothing", async () => {
+    await ctx.close();
+    await boot({ SMS_NOTIFICATIONS_ENABLED: "false" });
+    await consent(true);
+    const { id } = await queueConfirmed();
+    const before = await log(id);
+    const stale = await queue({ createdAt: new Date(NOW.getTime() - 49 * HOUR) });
+    const email = await queue({
+      channel: "EMAIL",
+      templateKey: "customer.identity_linked",
+      vars: { shop: "Main", timezone: TZ, googleEmail: "g@example.com", to: "ana@example.com" },
+    });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 1, failed: 0 });
+
+    expect(sms.sent).toEqual([]);
+    const after = await log(id);
+    expect(after).toMatchObject({ status: "QUEUED", attempts: 0, nextAttemptAt: before.nextAttemptAt, error: null });
+    expect(after.updatedAt).toEqual(before.updatedAt);
+    // Stale is checked first: a backlog is dropped, never sent when the flag turns on.
+    expect(await log(stale)).toMatchObject({ status: "SKIPPED", error: "stale" });
+    // The SMS kill switch does not hold email.
+    expect(await log(email)).toMatchObject({ status: "SENT" });
+    expect(mailer.sent).toHaveLength(1);
+  });
+
+  it("a row created more than 48 h ago is SKIPPED stale and not sent", async () => {
+    await consent(true);
+    const { appointmentId } = await seedAppt();
+    const id = await queue({ appointmentId, createdAt: new Date(NOW.getTime() - 48 * HOUR - 1) });
+    const fresh = await queue({ appointmentId, createdAt: new Date(NOW.getTime() - 48 * HOUR) });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 1, failed: 0 });
+
+    expect(await log(id)).toMatchObject({ status: "SKIPPED", error: "stale", attempts: 0 });
+    expect(await log(fresh)).toMatchObject({ status: "SENT" });
+    expect(sms.sent).toHaveLength(1);
+  });
+
+  it("skips rows queued before a STOP", async () => {
+    await consent(true);
+    const { id } = await queueConfirmed();
+    const second = await queue({ appointmentId: (await seedAppt()).appointmentId });
+    await consent(false, { at: new Date(NOW.getTime() - MIN / 2) });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 0, skipped: 2, failed: 0 });
+
+    expect(sms.sent).toEqual([]);
+    expect(await log(id)).toMatchObject({ status: "SKIPPED", error: "no_consent", attempts: 0, nextAttemptAt: null });
+    expect(await log(second)).toMatchObject({ status: "SKIPPED", error: "no_consent" });
+  });
+
+  it("a customer without any consent row gets no SMS, the link notice SMS included", async () => {
+    const { id } = await queueConfirmed();
+    const notice = await queue({ templateKey: "customer.identity_linked", vars: { shop: "Main", timezone: TZ, googleEmail: "g@example.com" } });
+
+    await worker.runOnce(NOW);
+
+    expect(sms.sent).toEqual([]);
+    expect(await log(id)).toMatchObject({ status: "SKIPPED", error: "no_consent" });
+    expect(await log(notice)).toMatchObject({ status: "SKIPPED", error: "no_consent" });
+  });
+
+  it("drops a reminder whose start time changed", async () => {
+    await consent(true);
+    const { appointmentId } = await seedAppt();
+    const vars = (start: Date) => ({ shop: "Main", timezone: TZ, petNames: ["Max"], startsAt: start.toISOString(), startsAtEpoch: start.getTime() });
+    const old = new Date(DROP_OFF.getTime() - HOUR);
+    const changed = await queue({ templateKey: "appointment.reminder_24h", appointmentId, vars: vars(old) });
+    const current = await queue({ templateKey: "appointment.reminder_24h", appointmentId, vars: vars(DROP_OFF) });
+    const noEpoch = await queue({ templateKey: "appointment.reminder_2h", appointmentId, vars: { shop: "Main", timezone: TZ, petNames: ["Max"], startsAt: DROP_OFF.toISOString() } });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 2, failed: 0 });
+
+    expect(await log(changed)).toMatchObject({ status: "SKIPPED", error: "start_changed" });
+    expect(await log(noEpoch)).toMatchObject({ status: "SKIPPED", error: "start_changed" });
+    expect(await log(current)).toMatchObject({ status: "SENT" });
+    expect(sms.sent).toHaveLength(1);
+    expect(sms.sent[0]!.body).toContain("Reminder");
+  });
+
+  it("deleted customer → SKIPPED", async () => {
+    await consent(true);
+    const { id } = await queueConfirmed();
+    const email = await queue({
+      channel: "EMAIL",
+      templateKey: "customer.identity_linked",
+      vars: { shop: "Main", timezone: TZ, googleEmail: "g@example.com", to: "ana@example.com" },
+    });
+    const orphan = await queue({ customerId: null });
+    await ctx.prisma.customer.update({ where: { id: f.customerId }, data: { deletedAt: new Date(NOW.getTime() - MIN) } });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 0, skipped: 3, failed: 0 });
+
+    expect(sms.sent).toEqual([]);
+    expect(mailer.sent).toEqual([]);
+    for (const r of [id, email, orphan]) expect(await log(r)).toMatchObject({ status: "SKIPPED", error: "customer_deleted" });
+  });
+
+  it("appointment or visit state changed → SKIPPED not_relevant; a READY visit's notice is sent", async () => {
+    await consent(true);
+    const cancelled = await seedAppt({ status: "CANCELLED", visitStatus: "CANCELLED" });
+    const confirmed = await queue({ appointmentId: cancelled.appointmentId });
+    const ready = await seedAppt({ status: "IN_SHOP", visitStatus: "READY" });
+    const notReady = await seedAppt({ status: "IN_SHOP", visitStatus: "IN_PROGRESS" });
+    const outbox = async (visitId: string) =>
+      (await ctx.prisma.outboxEvent.create({ data: { organizationId: f.orgId, type: VISIT_READY_EVENT, payload: { visitId }, processedAt: NOW } })).id;
+    const visitVars = { shop: "Main", timezone: TZ, petName: "Max" };
+    const sent = await queue({ templateKey: "visit.ready", appointmentId: ready.appointmentId, outboxEventId: await outbox(ready.visitId), vars: visitVars });
+    const stale = await queue({ templateKey: "visit.ready", appointmentId: notReady.appointmentId, outboxEventId: await outbox(notReady.visitId), vars: visitVars });
+    const noEvent = await queue({ templateKey: "visit.ready", appointmentId: ready.appointmentId, vars: visitVars });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 3, failed: 0 });
+
+    expect(await log(confirmed)).toMatchObject({ status: "SKIPPED", error: "not_relevant" });
+    expect(await log(stale)).toMatchObject({ status: "SKIPPED", error: "not_relevant" });
+    expect(await log(noEvent)).toMatchObject({ status: "SKIPPED", error: "not_relevant" });
+    expect(await log(sent)).toMatchObject({ status: "SENT" });
+    expect(sms.sent).toHaveLength(1);
+    expect(sms.sent[0]!.body).toContain("/t/");
+  });
+
+  it("no tracking link (appointment without a start time) → SKIPPED no_link", async () => {
+    await consent(true);
+    const { appointmentId } = await seedAppt({ dropOffAt: null });
+    const id = await queue({ appointmentId });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 0, skipped: 1, failed: 0 });
+
+    expect(await log(id)).toMatchObject({ status: "SKIPPED", error: "no_link" });
+    expect(sms.sent).toEqual([]);
+  });
+
+  it("SmsUnavailableError → QUEUED, attempts 1, next_attempt_at +1 min; fifth failure → FAILED", async () => {
+    await consent(true);
+    const { id } = await queueConfirmed();
+    const backoffMin = [1, 5, 15, 60];
+    let t = NOW;
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      // A non-typed error counts as unavailable too.
+      sms.failNext(attempt === 2 ? new Error("socket hang up") : new SmsUnavailableError("Twilio Messaging send failed: 503"));
+      expect(await worker.runOnce(t)).toEqual({ sent: 0, skipped: 0, failed: 1 });
+      const next = new Date(t.getTime() + backoffMin[attempt - 1]! * MIN);
+      expect(await log(id)).toMatchObject({ status: "QUEUED", attempts: attempt, nextAttemptAt: next, error: "unavailable", sentAt: null });
+      // Not due before the backoff ends.
+      expect(await worker.runOnce(new Date(next.getTime() - 1))).toEqual({ sent: 0, skipped: 0, failed: 0 });
+      t = next;
+    }
+    sms.failNext(new SmsUnavailableError("Twilio Messaging send failed: 429"));
+    expect(await worker.runOnce(t)).toEqual({ sent: 0, skipped: 0, failed: 1 });
+    expect(await log(id)).toMatchObject({ status: "FAILED", attempts: 5, nextAttemptAt: null, error: "unavailable" });
+    expect(sms.sent).toEqual([]);
+  });
+
+  it("a retried row is sent on the next attempt", async () => {
+    await consent(true);
+    const { id } = await queueConfirmed();
+    sms.failNext(new SmsUnavailableError("Twilio Messaging send failed: 503"));
+    await worker.runOnce(NOW);
+
+    expect(await worker.runOnce(new Date(NOW.getTime() + MIN))).toEqual({ sent: 1, skipped: 0, failed: 0 });
+
+    expect(await log(id)).toMatchObject({ status: "SENT", attempts: 2, error: null, sentAt: new Date(NOW.getTime() + MIN) });
+    expect(sms.sent).toHaveLength(1);
+  });
+
+  it("SmsInvalidRecipientError and SmsRejectedError → FAILED with the code, no retry", async () => {
+    await consent(true);
+    const invalid = (await queueConfirmed()).id;
+    sms.failNext(new SmsInvalidRecipientError("Twilio Messaging send failed: 400 (21211)"));
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 0, skipped: 0, failed: 1 });
+    const rejected = (await queueConfirmed()).id;
+    sms.failNext(new SmsRejectedError("Twilio Messaging send failed: 400 (30007)"));
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 0, skipped: 0, failed: 1 });
+
+    expect(await log(invalid)).toMatchObject({ status: "FAILED", error: "invalid_recipient", attempts: 1, nextAttemptAt: null });
+    expect(await log(rejected)).toMatchObject({ status: "FAILED", error: "rejected", attempts: 1, nextAttemptAt: null });
+    expect(await worker.runOnce(new Date(NOW.getTime() + 2 * HOUR))).toEqual({ sent: 0, skipped: 0, failed: 0 });
+  });
+
+  it("SmsOptedOutError → FAILED and consent off for every customer with that phone in two orgs", async () => {
+    const other = await seedFixture(ctx.prisma, { slug: "other-salon" });
+    const third = await seedFixture(ctx.prisma, { slug: "third-salon" });
+    const fourth = await seedFixture(ctx.prisma, { slug: "fourth-salon" });
+    await consent(true);
+    await consent(true, { orgId: other.orgId, customerId: other.customerId });
+    // `third` has no consent row at all (gets an opt-out row as evidence); `fourth` already opted out.
+    await consent(false, { orgId: fourth.orgId, customerId: fourth.customerId });
+    const { id } = await queueConfirmed();
+    sms.failNext(new SmsOptedOutError("Twilio Messaging send failed: 400 (21610)"));
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 0, skipped: 0, failed: 1 });
+
+    expect(await log(id)).toMatchObject({ status: "FAILED", error: "opted_out", attempts: 1, nextAttemptAt: null });
+    const latest = (orgId: string, customerId: string) =>
+      ctx.prisma.notificationConsent.findFirst({ where: { organizationId: orgId, customerId, channel: "SMS" }, orderBy: [{ changedAt: "desc" }, { id: "desc" }] });
+    for (const [orgId, customerId] of [
+      [f.orgId, f.customerId],
+      [other.orgId, other.customerId],
+      [third.orgId, third.customerId],
+    ] as const) {
+      expect(await latest(orgId, customerId)).toMatchObject({ granted: false, source: "INBOUND_STOP" });
+    }
+    expect(await ctx.prisma.notificationConsent.count({ where: { customerId: fourth.customerId } })).toBe(1);
+    const audits = await ctx.prisma.auditLog.findMany({ where: { action: "customer.consent" } });
+    expect(audits).toHaveLength(3);
+    for (const a of audits) {
+      expect(a).toMatchObject({ actorType: "SYSTEM", actorId: null, entity: "customer" });
+      expect(a.after).toEqual({ channel: "SMS", granted: false, source: "INBOUND_STOP" });
+    }
+  });
+
+  it("identity_linked EMAIL row goes to vars.to through the console mailer", async () => {
+    // No SMS consent: the email channel does not need it.
+    const id = await queue({
+      channel: "EMAIL",
+      templateKey: "customer.identity_linked",
+      vars: { shop: "Main", timezone: TZ, googleEmail: "g@example.com", to: "ana@example.com" },
+    });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 0, failed: 0 });
+
+    expect(sms.sent).toEqual([]);
+    expect(mailer.sent).toHaveLength(1);
+    expect(mailer.sent[0]).toMatchObject({ to: "ana@example.com", subject: "Google account linked to your Main profile" });
+    expect(mailer.sent[0]!.text).toContain("g@example.com");
+    expect(mailer.sent[0]!.text).toContain("http://localhost:3000/me/profile");
+    expect(await log(id)).toMatchObject({ status: "SENT", attempts: 1, sentAt: NOW, providerMessageId: null });
+  });
+
+  it("a mailer error is retried with backoff", async () => {
+    const id = await queue({
+      channel: "EMAIL",
+      templateKey: "customer.identity_linked",
+      vars: { shop: "Main", timezone: TZ, googleEmail: "g@example.com", to: "ana@example.com" },
+    });
+    vi.spyOn(mailer, "send").mockRejectedValueOnce(new Error("Resend send failed: 503"));
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 0, skipped: 0, failed: 1 });
+
+    expect(await log(id)).toMatchObject({ status: "QUEUED", attempts: 1, nextAttemptAt: new Date(NOW.getTime() + MIN), error: "unavailable" });
+  });
+
+  it("an unexpected error during the rechecks leaves the row QUEUED with the 2 min claim, attempts unchanged", async () => {
+    await consent(true);
+    const { id } = await queueConfirmed();
+    const ok = (await queueConfirmed()).id;
+    vi.spyOn(ctx.app.get(TrackingLinkService), "linkForOrg").mockRejectedValueOnce(new Error("db down"));
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 0, failed: 0 });
+
+    expect(await log(id)).toMatchObject({ status: "QUEUED", attempts: 0, nextAttemptAt: new Date(NOW.getTime() + 2 * MIN) });
+    expect(await log(ok)).toMatchObject({ status: "SENT" });
+  });
+
+  it("no message, phone or email appears in logged output", async () => {
+    const calls: unknown[][] = [];
+    for (const level of ["log", "warn", "error", "debug", "verbose", "fatal"] as const) {
+      vi.spyOn(Logger.prototype, level).mockImplementation(function (this: Logger, ...args: unknown[]) {
+        calls.push(args);
+      });
+    }
+    await consent(true);
+    const sentId = (await queueConfirmed()).id;
+    const retry = (await queueConfirmed()).id;
+    const optedOut = (await queueConfirmed()).id;
+    const rejected = (await queueConfirmed()).id;
+    const broken = (await queueConfirmed()).id;
+    const realSend = sms.send.bind(sms);
+    const failures = new Map<number, Error>([
+      [2, new SmsUnavailableError("Twilio Messaging send failed: 503")],
+      [3, new SmsOptedOutError("Twilio Messaging send failed: 400 (21610)")],
+      [4, new SmsRejectedError("Twilio Messaging send failed: 400 (30007)")],
+      // An untyped provider error whose message carries the phone must not be logged.
+      [5, new Error(`connect failed for ${PHONE}`)],
+    ]);
+    let n = 0;
+    vi.spyOn(sms, "send").mockImplementation(async (to, body, cb) => {
+      n += 1;
+      const err = failures.get(n);
+      if (err) throw err;
+      return realSend(to, body, cb);
+    });
+
+    await worker.runOnce(NOW);
+
+    expect(sms.sent).toHaveLength(1);
+    const body = sms.sent[0]!.body;
+    const text = calls.map((args) => args.map((a) => (a instanceof Error ? `${a.message} ${a.stack}` : String(a))).join(" ")).join("\n");
+    // The spy saw the worker's own lines (row ids), so the absence checks below mean something.
+    for (const id of [sentId, retry, optedOut, rejected, broken]) expect(text).toContain(id);
+    expect(text).not.toContain(PHONE);
+    expect(text).not.toContain("3055550100");
+    expect(text).not.toContain(body);
+    expect(text).not.toContain("Wagcast:");
+    expect(text).not.toContain("/t/");
+    expect(text).not.toContain("Max");
+  });
+
+  it("two concurrent runOnce send each row once", async () => {
+    await consent(true);
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i++) ids.push((await queueConfirmed()).id);
+
+    const [a, b] = await Promise.all([worker.runOnce(NOW), worker.runOnce(NOW)]);
+
+    expect(a.sent + b.sent).toBe(5);
+    expect(sms.sent).toHaveLength(5);
+    for (const id of ids) expect(await log(id)).toMatchObject({ status: "SENT", attempts: 1 });
+    expect(new Set((await ctx.prisma.notificationLog.findMany()).map((r) => r.providerMessageId)).size).toBe(5);
+  });
+
+  it("takes at most 20 due rows per run, oldest first; rows not yet due wait", async () => {
+    await consent(true);
+    const { appointmentId } = await seedAppt();
+    const ids: string[] = [];
+    for (let i = 0; i < 21; i++) ids.push(await queue({ appointmentId, createdAt: new Date(NOW.getTime() - (30 - i) * MIN) }));
+    const later = await queue({ appointmentId, nextAttemptAt: new Date(NOW.getTime() + MIN) });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 20, skipped: 0, failed: 0 });
+
+    expect(await log(ids[20]!)).toMatchObject({ status: "QUEUED" });
+    expect(await log(later)).toMatchObject({ status: "QUEUED", attempts: 0 });
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 0, failed: 0 });
+  });
+});

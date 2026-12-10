@@ -114,7 +114,7 @@ export const EnvSchema = z
       .url()
       .refine((v) => !v.endsWith("/"), "must not end with a slash")
       .optional(),
-    /** Kill switch for notification SMS: false = nothing is queued or sent. */
+    /** Kill switch for notification SMS: false = none is sent (queued SMS rows wait as QUEUED). */
     SMS_NOTIFICATIONS_ENABLED: bool.default("false"),
     /** Turn outbox events into notification rows every N ms; 0 = off. */
     NOTIFY_DISPATCH_INTERVAL_MS: intervalMs(10000),

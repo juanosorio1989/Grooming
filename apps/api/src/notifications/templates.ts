@@ -20,7 +20,7 @@ export interface TemplateVars {
   readyAt?: string | null; // ISO, drop-off estimate (confirmed/changed) or new ETA (eta_changed)
   link?: string; // tracking URL; absent for cancelled and identity_linked
   googleEmail?: string; // identity_linked
-  /** Reminders only; used for the send-time recheck, not rendered. */
+  /** Reminders only: the start in ms since the epoch (`startsAt.getTime()`); used for the send-time recheck, not rendered. */
   startsAtEpoch?: number;
   /** Email recipient for the identity_linked EMAIL row; not rendered. */
   to?: string;

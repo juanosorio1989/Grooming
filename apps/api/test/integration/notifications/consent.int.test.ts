@@ -287,6 +287,49 @@ describe("SMS consent capture and views", () => {
     expect(await smsRows()).toHaveLength(1);
   });
 
+  it("applyStop turns consent off for that phone in every organization, writes opt-out evidence, and leaves the rest alone", async () => {
+    const consent = ctx.app.get(ConsentService);
+    const phone = "+13055550100";
+    const other = await seedFixture(ctx.prisma, { slug: "other-salon" });
+    const noRows = await seedFixture(ctx.prisma, { slug: "third-salon" });
+    const alreadyOff = await seedFixture(ctx.prisma, { slug: "fourth-salon" });
+    const deleted = await seedFixture(ctx.prisma, { slug: "fifth-salon" });
+    const otherPhone = await ctx.prisma.customer.create({
+      data: { organizationId: f.orgId, phoneE164: "+13055550199", name: "Bea", locale: "en", createdVia: "ONLINE" },
+    });
+    const before = new Date("2026-12-01T10:00:00.000Z");
+    const grant = (orgId: string, customerId: string, granted: boolean) =>
+      ctx.prisma.notificationConsent.create({ data: { organizationId: orgId, customerId, channel: "SMS", granted, source: "PROFILE", changedAt: before } });
+    await grant(f.orgId, f.customerId, true);
+    await grant(other.orgId, other.customerId, true);
+    await grant(alreadyOff.orgId, alreadyOff.customerId, false);
+    await grant(deleted.orgId, deleted.customerId, true);
+    await grant(f.orgId, otherPhone.id, true);
+    await ctx.prisma.customer.update({ where: { id: deleted.customerId }, data: { deletedAt: before } });
+    const now = new Date("2026-12-01T12:00:00.000Z");
+
+    expect(await consent.applyStop(phone, now)).toBe(3);
+
+    for (const [orgId, customerId] of [
+      [f.orgId, f.customerId],
+      [other.orgId, other.customerId],
+      [noRows.orgId, noRows.customerId],
+    ] as const) {
+      const rows = await smsRows(customerId);
+      expect(rows.at(-1)).toMatchObject({ organizationId: orgId, granted: false, source: "INBOUND_STOP", changedAt: now });
+      const audits = await consentAudits(customerId);
+      expect(audits).toHaveLength(1);
+      expect(audits[0]).toMatchObject({ organizationId: orgId, actorType: "SYSTEM", actorId: null, ip: null });
+      expect(audits[0]!.after).toEqual({ channel: "SMS", granted: false, source: "INBOUND_STOP" });
+    }
+    expect(await smsRows(alreadyOff.customerId)).toHaveLength(1);
+    expect(await smsRows(deleted.customerId)).toHaveLength(1);
+    expect(await consent.smsConsent(ctx.prisma, f.orgId, otherPhone.id)).toBe(true);
+    // Idempotent: a second STOP writes nothing.
+    expect(await consent.applyStop(phone, now)).toBe(0);
+    expect(await ctx.prisma.auditLog.count({ where: { action: "customer.consent" } })).toBe(3);
+  });
+
   it("staff appointment view has customerSmsConsent", async () => {
     await ctx.prisma.notificationConsent.create({
       data: { organizationId: f.orgId, customerId: f.customerId, channel: "SMS", granted: true, source: "BOOKING_FORM" },

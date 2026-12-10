@@ -2,10 +2,12 @@ import { Module } from "@nestjs/common";
 import { AuditModule } from "../audit/audit.module.js";
 import { ENV, type Env } from "../config/env.js";
 import { MailModule } from "../mail/mail.module.js";
+import { TrackingModule } from "../tracking/tracking.module.js";
 import { ConsentService } from "./consent.service.js";
 import { ConsoleSmsProvider } from "./console-sms.provider.js";
 import { DispatcherWorker } from "./dispatcher.worker.js";
 import { FakeSmsProvider } from "./fake-sms.provider.js";
+import { SenderWorker } from "./sender.worker.js";
 import { SMS_PROVIDER, type SmsProvider } from "./sms-provider.js";
 import { TwilioSmsProvider } from "./twilio-sms.provider.js";
 
@@ -23,13 +25,15 @@ function smsProviderFactory(env: Env): SmsProvider {
 
 /**
  * Notification SMS (and the email channel through `MailModule`). Exports `SMS_PROVIDER` and
- * `ConsentService`; runs `DispatcherWorker` (outbox → notification_log). Imports only leaf
- * modules (mail, audit), so the customers, booking and visits modules can import it without a
- * cycle; keep it that way (the worker imports only event constants from those folders).
+ * `ConsentService`; runs `DispatcherWorker` (outbox → notification_log) and `SenderWorker`
+ * (notification_log → SMS / email). Imports mail, audit and tracking (for `TrackingLinkService`;
+ * tracking → media → pets → auth never import this module), so the customers, booking and
+ * visits modules can import it without a cycle; keep it that way (the workers import only event
+ * constants and pure helpers from those folders).
  */
 @Module({
-  imports: [MailModule, AuditModule],
-  providers: [{ provide: SMS_PROVIDER, inject: [ENV], useFactory: smsProviderFactory }, ConsentService, DispatcherWorker],
+  imports: [MailModule, AuditModule, TrackingModule],
+  providers: [{ provide: SMS_PROVIDER, inject: [ENV], useFactory: smsProviderFactory }, ConsentService, DispatcherWorker, SenderWorker],
   exports: [SMS_PROVIDER, ConsentService],
 })
 export class NotificationsModule {}

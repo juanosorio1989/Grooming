@@ -4,7 +4,7 @@ Code: `apps/api/src/notifications/`. Contracts: `packages/contracts/src/customer
 `booking.ts`, `account.ts`. Schema: `NotificationLog`, `NotificationConsent` in `apps/api/prisma/schema.prisma`.
 
 Index: [Overview](#overview), [Consent](#consent), [Configuration](#configuration), [Providers](#providers),
-[Templates](#templates), [Events](#events).
+[Templates](#templates), [Events](#events), [Sending](#sending).
 
 ## Overview
 
@@ -119,7 +119,8 @@ repeat it. Two pure functions, no I/O:
 
 Variables (`TemplateVars`): `shop`, `timezone` (IANA, used for date and time formatting),
 `petNames` (appointments, 1 to 4) or `petName` (visits), `startsAt`, `readyAt`, `link`,
-`googleEmail`. `startsAtEpoch` (reminders, for the send-time recheck) and `to` (email recipient)
+`googleEmail`. `startsAtEpoch` (reminders, for the send-time recheck; milliseconds since the epoch,
+`startsAt.getTime()`) and `to` (email recipient)
 are stored in the log row's `vars` but never rendered. A missing required variable throws.
 
 Rules: every SMS starts with `Wagcast:` and names the shop; the confirmation ends with the opt-out
@@ -175,7 +176,67 @@ Details:
 - `customer.identity_linked` has no appointment: `shop` and `timezone` come from the
   organization's default location (the oldest, as `LocationService.getDefault`).
 - Consent is not checked here: the sender checks it at send time, so a STOP between queueing and
-  sending applies.
+  sending applies (see [Sending](#sending)).
 - Tracking links: `TrackingLinkService.linkForOrg(orgId, appointmentId)` returns the signed token
   or `null` (unknown, other organization, no start time); `linkFor` is the request-scoped variant
   that answers 404. `trackingUrl(webOrigin, token)` = `${webOrigin}/t/${token}`.
+
+## Sending
+
+`apps/api/src/notifications/sender.worker.ts` (`SenderWorker`, in `NotificationsModule`) sends
+due rows. Every `NOTIFY_SEND_INTERVAL_MS` (`0` = off; tests call `runOnce(now)`, which returns
+`{ sent, skipped, failed }`).
+
+**Claim, then send.** A short transaction takes `pg_try_advisory_xact_lock(hashtext('notify-send'))`,
+picks up to 20 rows with `status = QUEUED` and `next_attempt_at <= now`, oldest first
+(`created_at, id`), `FOR UPDATE SKIP LOCKED`, sets `next_attempt_at = now + 2 min` and commits.
+The rechecks and the provider call then run with no row lock held, and each result is written by
+id `WHERE status = 'QUEUED'` (a row skipped meanwhile, for example by `DELETE /me`, keeps that
+status). Another run cannot take a claimed row before the 2 min claim ends, and no row is started
+more than 90 s after the claim, so two runs never send the same row. A crash mid-run leaves the
+row `QUEUED` and it is retried 2 min later: a crash after the provider accepted the message but
+before the result is written can send it twice.
+
+**Kill switch.** While `SMS_NOTIFICATIONS_ENABLED=false`, SMS rows are not claimed: they stay
+`QUEUED` with `attempts` and `next_attempt_at` unchanged and are not counted. Stale SMS rows are
+still claimed and dropped (below), so turning the flag on never sends a backlog. EMAIL rows are
+not held by the switch.
+
+Per row, in this order (`error` holds the code):
+
+| # | Check | Result |
+|---|---|---|
+| 1 | created more than 48 h before `now` | `SKIPPED` `stale` |
+| 2 | customer deleted (or the row has no customer) | `SKIPPED` `customer_deleted` |
+| 3 | SMS only: current SMS consent is not granted | `SKIPPED` `no_consent` |
+| 4 | `isRelevant(key, current state, now)` is false (appointment status and start; visit status, the visit read from the source outbox event's `visitId`) | `SKIPPED` `not_relevant` |
+| 4 | reminders: `vars.startsAtEpoch` missing or not the current start | `SKIPPED` `start_changed` |
+| 5 | templates with a link: `TrackingLinkService.linkForOrg` returns `null` | `SKIPPED` `no_link` |
+
+Then the message is rendered and sent. SMS: `renderSms` with `vars.link =
+trackingUrl(WEB_ORIGIN, token)`, to `customer.phone_e164`, with status callback
+`${API_PUBLIC_URL}/v1/webhooks/twilio/status` when `API_PUBLIC_URL` is set (else none).
+EMAIL (only `customer.identity_linked`, no SMS consent needed): `renderLinkNoticeEmail` with
+`profileUrl = ${WEB_ORIGIN}/me/profile`, to `vars.to`, through the configured mailer.
+
+| Send result | Row |
+|---|---|
+| success | `SENT`, `sent_at = now`, `provider_message_id` (null for email), `attempts + 1` |
+| `SmsUnavailableError`, any untyped provider error, or a mailer error | `attempts + 1`, `error` `unavailable`; stays `QUEUED` with `next_attempt_at = now + 1, 5, 15, 60 min` after attempt 1, 2, 3, 4; `FAILED` after the 5th |
+| `SmsOptedOutError` (Twilio 21610) | `FAILED` `opted_out`, and `ConsentService.applyStop(phone, now)` |
+| `SmsInvalidRecipientError` / `SmsRejectedError` | `FAILED` `invalid_recipient` / `rejected` |
+| render error (a missing variable) or an unknown template | `FAILED` `render_failed` / `unknown_template` |
+
+Any other error while handling a row (for example the database) leaves it `QUEUED` with its
+claim and `attempts` unchanged; it is retried after the claim, and step 1 ends it after 48 h.
+
+`applyStop(phoneE164, now)` (`consent.service.ts`, shared with the inbound STOP webhook): for
+every non-deleted customer with that phone in every organization, appends `granted = false`
+(`INBOUND_STOP`, `changed_at = now` or 1 ms after the latest row) plus audit `customer.consent`
+(actor `SYSTEM`) when the current consent is `true` or the customer has no SMS consent row (opt-out
+evidence). A customer whose latest row is already `false` is left alone. Customers are resolved
+first, then each one is handled in its own transaction (customer row `FOR UPDATE`, as `setSms`).
+Returns the number of customers changed.
+
+Logs name the row id, template key, status and error code only; never a phone number, an email
+address, a message body or `vars` (provider errors are logged by class name, never by message).

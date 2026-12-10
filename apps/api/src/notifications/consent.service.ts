@@ -1,7 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import type { ConsentSource, Prisma } from "@prisma/client";
 import { AuditService, type AuditEntry } from "../audit/audit.service.js";
-import type { PrismaService } from "../prisma/prisma.service.js";
+import { PrismaService } from "../prisma/prisma.service.js";
 
 type Db = Prisma.TransactionClient | PrismaService;
 
@@ -28,7 +28,10 @@ export function latestSmsConsent(rowsAscending: { channel: string; granted: bool
  */
 @Injectable()
 export class ConsentService {
-  constructor(private readonly audit: AuditService) {}
+  constructor(
+    private readonly audit: AuditService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   /** Latest SMS consent row's `granted`, false when none. */
   async smsConsent(db: Db, orgId: string, customerId: string): Promise<boolean> {
@@ -63,19 +66,87 @@ export class ConsentService {
    * Throws when the customer is not in `orgId` (callers check the customer first).
    */
   async setSms(tx: Prisma.TransactionClient, orgId: string, customerId: string, granted: boolean, source: ConsentSource): Promise<boolean> {
-    const locked = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM customer WHERE id = ${customerId}::uuid AND organization_id = ${orgId}::uuid FOR UPDATE`;
-    if (locked.length === 0) throw new Error("setSms: customer not found in organization");
+    const { latest } = await this.lockCustomer(tx, orgId, customerId);
+    if ((latest?.granted ?? false) === granted) return false;
+    await this.appendSms(tx, orgId, customerId, granted, source, latest, new Date());
+    return true;
+  }
+
+  /**
+   * The owner opted out (an inbound STOP, or Twilio error 21610 on a send): for every non-deleted
+   * customer with `phoneE164`, in every organization, append `granted = false` (`INBOUND_STOP`)
+   * plus a `customer.consent` audit row with actor SYSTEM, when the current consent is `true` or
+   * when the customer has no SMS consent row at all (opt-out evidence). A customer whose latest
+   * row is already `false` is left alone, so a repeated STOP writes nothing.
+   *
+   * Customers are resolved first, then each one is handled in its own transaction (customer row
+   * `FOR UPDATE`, as `setSms`), so one failure never rolls back another organization's opt-out
+   * and no transaction holds more than one customer lock. `changedAt` = `now`, or 1 ms after the
+   * latest row when that is later. Returns the number of customers changed.
+   */
+  async applyStop(phoneE164: string, now: Date): Promise<number> {
+    const customers = await this.prisma.customer.findMany({
+      where: { phoneE164, deletedAt: null },
+      orderBy: { id: "asc" },
+      select: { id: true, organizationId: true },
+    });
+    let changed = 0;
+    for (const c of customers) {
+      const wrote = await this.prisma.$transaction(async (tx) => {
+        const { deleted, latest } = await this.lockCustomer(tx, c.organizationId, c.id);
+        if (deleted || latest?.granted === false) return false;
+        await this.appendSms(tx, c.organizationId, c.id, false, "INBOUND_STOP", latest, now);
+        await this.audit.record(
+          {
+            orgId: c.organizationId,
+            actorType: "SYSTEM",
+            actorId: null,
+            action: "customer.consent",
+            entity: "customer",
+            entityId: c.id,
+            after: { channel: "SMS", granted: false, source: "INBOUND_STOP" },
+            ip: null,
+          },
+          tx,
+        );
+        return true;
+      });
+      if (wrote) changed += 1;
+    }
+    return changed;
+  }
+
+  /** Locks the customer row `FOR UPDATE` and reads its latest SMS consent row. Throws when the customer is not in `orgId`. */
+  private async lockCustomer(
+    tx: Prisma.TransactionClient,
+    orgId: string,
+    customerId: string,
+  ): Promise<{ deleted: boolean; latest: { granted: boolean; changedAt: Date } | null }> {
+    const locked = await tx.$queryRaw<{ deleted: boolean }[]>`
+      SELECT deleted_at IS NOT NULL AS deleted FROM customer WHERE id = ${customerId}::uuid AND organization_id = ${orgId}::uuid FOR UPDATE`;
+    const row = locked[0];
+    if (!row) throw new Error("setSms: customer not found in organization");
     const latest = await tx.notificationConsent.findFirst({
       where: { organizationId: orgId, customerId, channel: "SMS" },
       orderBy: [{ changedAt: "desc" }, { id: "desc" }],
       select: { granted: true, changedAt: true },
     });
-    if ((latest?.granted ?? false) === granted) return false;
-    const now = Date.now();
-    const changedAt = new Date(latest && latest.changedAt.getTime() >= now ? latest.changedAt.getTime() + 1 : now);
+    return { deleted: row.deleted, latest };
+  }
+
+  /** Appends one SMS row at `at`, or 1 ms after `latest` when that is not earlier, so it always sorts last. */
+  private async appendSms(
+    tx: Prisma.TransactionClient,
+    orgId: string,
+    customerId: string,
+    granted: boolean,
+    source: ConsentSource,
+    latest: { changedAt: Date } | null,
+    at: Date,
+  ): Promise<void> {
+    const t = at.getTime();
+    const changedAt = new Date(latest && latest.changedAt.getTime() >= t ? latest.changedAt.getTime() + 1 : t);
     await tx.notificationConsent.create({ data: { organizationId: orgId, customerId, channel: "SMS", granted, source, changedAt } });
-    return true;
   }
 
   /** `setSms`, plus the `customer.consent` audit row (in `tx`) when it wrote. Returns whether it wrote. */
