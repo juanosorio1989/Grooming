@@ -5,7 +5,10 @@ import { PrismaService } from "../prisma/prisma.service.js";
 
 type Db = Prisma.TransactionClient | PrismaService;
 
-/** `applyStop` could not update every customer. The message has counts only (never a phone); `errors` holds the causes. */
+/**
+ * `applyStop` could not update every customer. The message has counts only (never a phone);
+ * `errors` holds the causes, which may contain the phone: log only `name` and the counts.
+ */
 export class ApplyStopError extends AggregateError {
   constructor(
     errors: unknown[],
@@ -16,6 +19,21 @@ export class ApplyStopError extends AggregateError {
     this.name = "ApplyStopError";
   }
 }
+
+/** `applyStart` could not update every customer. Same rules as `ApplyStopError`: log only `name` and the counts. */
+export class ApplyStartError extends AggregateError {
+  constructor(
+    errors: unknown[],
+    readonly changed: number,
+    readonly total: number,
+  ) {
+    super(errors, `applyStart: ${errors.length} of ${total} customer(s) failed (${changed} changed)`);
+    this.name = "ApplyStartError";
+  }
+}
+
+/** The latest SMS consent row of a locked customer. */
+type LatestSms = { granted: boolean; source: ConsentSource; changedAt: Date };
 
 /** Who changed the consent, for the `customer.consent` audit row. */
 export interface ConsentActor {
@@ -99,6 +117,34 @@ export class ConsentService {
    * customers changed.
    */
   async applyStop(phoneE164: string, now: Date): Promise<number> {
+    const { changed, errors, total } = await this.forEachCustomerWithPhone(phoneE164, (tx, c) =>
+      this.inboundOne(tx, c, now, false, "INBOUND_STOP", (latest) => latest?.granted !== false),
+    );
+    if (errors.length > 0) throw new ApplyStopError(errors, changed, total);
+    return changed;
+  }
+
+  /**
+   * The owner opted back in (an inbound START): for every non-deleted customer with `phoneE164`,
+   * in every organization, append `granted = true` (`INBOUND_START`) plus audit `customer.consent`
+   * (actor SYSTEM) only where the latest SMS consent row is an `INBOUND_STOP`. A customer who
+   * turned consent off elsewhere (profile, reception), or never had a STOP, is left alone, and a
+   * repeated START writes nothing. Same structure, `changedAt` rule and error handling as
+   * `applyStop` (throws `ApplyStartError` after trying every customer). Returns the number changed.
+   */
+  async applyStart(phoneE164: string, now: Date): Promise<number> {
+    const { changed, errors, total } = await this.forEachCustomerWithPhone(phoneE164, (tx, c) =>
+      this.inboundOne(tx, c, now, true, "INBOUND_START", (latest) => latest?.source === "INBOUND_STOP" && !latest.granted),
+    );
+    if (errors.length > 0) throw new ApplyStartError(errors, changed, total);
+    return changed;
+  }
+
+  /** Resolves the customers first, then runs `one` for each in its own transaction; collects failures and goes on. */
+  private async forEachCustomerWithPhone(
+    phoneE164: string,
+    one: (tx: Prisma.TransactionClient, c: { id: string; organizationId: string }) => Promise<boolean>,
+  ): Promise<{ changed: number; errors: unknown[]; total: number }> {
     const customers = await this.prisma.customer.findMany({
       where: { phoneE164, deletedAt: null },
       orderBy: { id: "asc" },
@@ -109,38 +155,42 @@ export class ConsentService {
     for (const c of customers) {
       let wrote: boolean;
       try {
-        wrote = await this.stopOne(c, now);
+        wrote = await this.prisma.$transaction((tx) => one(tx, c));
       } catch (err) {
         errors.push(err);
         continue;
       }
       if (wrote) changed += 1;
     }
-    if (errors.length > 0) throw new ApplyStopError(errors, changed, customers.length);
-    return changed;
+    return { changed, errors, total: customers.length };
   }
 
-  /** One customer's opt-out in its own transaction. Returns whether it wrote. */
-  private stopOne(c: { id: string; organizationId: string }, now: Date): Promise<boolean> {
-    return this.prisma.$transaction(async (tx) => {
-      const { deleted, latest } = await this.lockCustomer(tx, c.organizationId, c.id);
-      if (deleted || latest?.granted === false) return false;
-      await this.appendSms(tx, c.organizationId, c.id, false, "INBOUND_STOP", latest, now);
-      await this.audit.record(
-        {
-          orgId: c.organizationId,
-          actorType: "SYSTEM",
-          actorId: null,
-          action: "customer.consent",
-          entity: "customer",
-          entityId: c.id,
-          after: { channel: "SMS", granted: false, source: "INBOUND_STOP" },
-          ip: null,
-        },
-        tx,
-      );
-      return true;
-    });
+  /** One customer's inbound STOP/START, inside `tx`: writes when `shouldWrite(latest)` holds. Returns whether it wrote. */
+  private async inboundOne(
+    tx: Prisma.TransactionClient,
+    c: { id: string; organizationId: string },
+    now: Date,
+    granted: boolean,
+    source: "INBOUND_STOP" | "INBOUND_START",
+    shouldWrite: (latest: LatestSms | null) => boolean,
+  ): Promise<boolean> {
+    const { deleted, latest } = await this.lockCustomer(tx, c.organizationId, c.id);
+    if (deleted || !shouldWrite(latest)) return false;
+    await this.appendSms(tx, c.organizationId, c.id, granted, source, latest, now);
+    await this.audit.record(
+      {
+        orgId: c.organizationId,
+        actorType: "SYSTEM",
+        actorId: null,
+        action: "customer.consent",
+        entity: "customer",
+        entityId: c.id,
+        after: { channel: "SMS", granted, source },
+        ip: null,
+      },
+      tx,
+    );
+    return true;
   }
 
   /** Locks the customer row `FOR UPDATE` and reads its latest SMS consent row. Throws when the customer is not in `orgId`. */
@@ -148,7 +198,7 @@ export class ConsentService {
     tx: Prisma.TransactionClient,
     orgId: string,
     customerId: string,
-  ): Promise<{ deleted: boolean; latest: { granted: boolean; changedAt: Date } | null }> {
+  ): Promise<{ deleted: boolean; latest: LatestSms | null }> {
     const locked = await tx.$queryRaw<{ deleted: boolean }[]>`
       SELECT deleted_at IS NOT NULL AS deleted FROM customer WHERE id = ${customerId}::uuid AND organization_id = ${orgId}::uuid FOR UPDATE`;
     const row = locked[0];
@@ -156,7 +206,7 @@ export class ConsentService {
     const latest = await tx.notificationConsent.findFirst({
       where: { organizationId: orgId, customerId, channel: "SMS" },
       orderBy: [{ changedAt: "desc" }, { id: "desc" }],
-      select: { granted: true, changedAt: true },
+      select: { granted: true, source: true, changedAt: true },
     });
     return { deleted: row.deleted, latest };
   }

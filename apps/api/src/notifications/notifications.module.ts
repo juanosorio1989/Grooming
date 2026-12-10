@@ -11,6 +11,7 @@ import { ReminderWorker } from "./reminder.worker.js";
 import { SenderWorker } from "./sender.worker.js";
 import { SMS_PROVIDER, type SmsProvider } from "./sms-provider.js";
 import { TwilioSmsProvider } from "./twilio-sms.provider.js";
+import { TwilioWebhooksController } from "./twilio-webhooks.controller.js";
 
 /** `loadEnv` already refuses `console`/`fake` in production, `fake` outside tests, and a half-configured Twilio. */
 function smsProviderFactory(env: Env): SmsProvider {
@@ -27,7 +28,8 @@ function smsProviderFactory(env: Env): SmsProvider {
 /**
  * Notification SMS (and the email channel through `MailModule`). Exports `SMS_PROVIDER` and
  * `ConsentService`; runs `DispatcherWorker` (outbox → notification_log), `ReminderWorker`
- * (BOOKED appointments → reminder rows) and `SenderWorker` (notification_log → SMS / email).
+ * (BOOKED appointments → reminder rows) and `SenderWorker` (notification_log → SMS / email);
+ * serves the public Twilio webhooks (`TwilioWebhooksController`: inbound STOP/START, status).
  * Imports mail, audit and tracking (for `TrackingLinkService`; tracking → media → pets → auth
  * never import this module), so the customers, booking and visits modules can import it without
  * a cycle; keep it that way (the workers import only event constants and pure helpers from those
@@ -35,6 +37,7 @@ function smsProviderFactory(env: Env): SmsProvider {
  */
 @Module({
   imports: [MailModule, AuditModule, TrackingModule],
+  controllers: [TwilioWebhooksController],
   providers: [{ provide: SMS_PROVIDER, inject: [ENV], useFactory: smsProviderFactory }, ConsentService, DispatcherWorker, SenderWorker, ReminderWorker],
   exports: [SMS_PROVIDER, ConsentService],
 })

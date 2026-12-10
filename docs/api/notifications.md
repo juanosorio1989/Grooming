@@ -4,7 +4,7 @@ Code: `apps/api/src/notifications/`. Contracts: `packages/contracts/src/customer
 `booking.ts`, `account.ts`. Schema: `NotificationLog`, `NotificationConsent` in `apps/api/prisma/schema.prisma`.
 
 Index: [Overview](#overview), [Consent](#consent), [Configuration](#configuration), [Providers](#providers),
-[Templates](#templates), [Events](#events), [Sending](#sending).
+[Templates](#templates), [Events](#events), [Sending](#sending), [Webhooks](#webhooks).
 
 ## Overview
 
@@ -287,3 +287,55 @@ has counts only, never the phone), so the inbound webhook can still answer with 
 
 Logs name the row id, template key, status and error code only; never a phone number, an email
 address, a message body or `vars` (provider errors are logged by class name, never by message).
+
+## Webhooks
+
+`apps/api/src/notifications/twilio-webhooks.controller.ts`, signature in `twilio-signature.ts`.
+Both routes are `@Public()` (no auth guard), excluded from OpenAPI, take
+`application/x-www-form-urlencoded`, and are rate limited per IP: 120 per minute, key
+`twilio:ip:<hash(ip)>` (shared by both routes; `429` past it).
+
+**Signature.** `X-Twilio-Signature` must equal base64 HMAC-SHA1 (key `TWILIO_AUTH_TOKEN`) of
+`${API_PUBLIC_URL}/v1/webhooks/twilio/<route>` followed by every POST param's key and value, keys
+sorted; compared with `timingSafeEqual`. Missing or bad signature → `403` and nothing changes. When
+`API_PUBLIC_URL` or `TWILIO_AUTH_TOKEN` is unset (console/fake development), every request gets
+`403`: a webhook that cannot verify changes nothing. Form bodies are parsed flat (`extended: false`
+in `configureApp`) so the params are exactly what Twilio signed; a repeated key is refused with `403`.
+
+**`POST /v1/webhooks/twilio/inbound`** (owner replies). Keyword from `OptOutType` when present, else
+`Body.trim().toUpperCase()`:
+
+| Keyword | Action |
+|---|---|
+| `STOP`, `STOPALL`, `UNSUBSCRIBE`, `CANCEL`, `END`, `QUIT`, `ALTO`, `PARAR`, `CANCELAR` | `applyStop(From, now)` |
+| `START`, `UNSTOP`, `YES` | `applyStart(From, now)` |
+| anything else (`HELP` included) | nothing |
+
+STOP is global per phone: the toll-free number is shared, so it applies in every organization.
+`applyStart` re-grants (`INBOUND_START`, audit `customer.consent`, actor `SYSTEM`) only customers
+whose latest SMS consent row is `INBOUND_STOP`; a consent turned off from the profile or by
+reception stays off, and a customer never stopped gets nothing. It has the same per-customer
+transactions and error handling as `applyStop` (`ApplyStartError`). The answer is `200`
+`<Response/>` (`text/xml`): Twilio Advanced Opt-Out sends the STOP/START/HELP replies itself. If
+applying the change fails the answer is `500`; the log has the error class name only.
+
+**`POST /v1/webhooks/twilio/status`** (set per message by the sender as the status callback). Finds
+the `notification_log` row by `provider_message_id` = `MessageSid`:
+
+| `MessageStatus` | Row |
+|---|---|
+| `delivered` | `SENT` or `FAILED` → `DELIVERED`, `error` cleared |
+| `undelivered`, `failed` | `SENT` → `FAILED`, `error` = `ErrorCode` (digits; else the status) |
+| anything else | ignored |
+
+`DELIVERED` never moves back; `QUEUED` rows (owned by the sender) and `SKIPPED` rows keep their
+status. An unknown sid answers `204` and changes nothing. Always `204`.
+
+Logs never carry `From`, `To`, `Body`, the signature or error causes (they can hold the phone).
+
+**Twilio console setup (owner).** In the Messaging Service used for notifications
+(`TWILIO_MESSAGING_SERVICE_SID`): Integration → Incoming messages → "Send a webhook", request URL
+`https://<api>/v1/webhooks/twilio/inbound`, method `POST`, where `<api>` is `API_PUBLIC_URL`
+exactly (same scheme, host and no trailing slash, or signatures fail). Keep Advanced Opt-Out on
+(Opt-out management) so Twilio answers the keywords. Leave the service's status callback empty:
+the API sets `${API_PUBLIC_URL}/v1/webhooks/twilio/status` on each message.
