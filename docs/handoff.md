@@ -1,6 +1,6 @@
 # Handoff
 
-Last update: 2026-12-05 · Plan 05 merged to `main`; SMS legal pages ready; next is Plan 06
+Last update: 2026-12-10 · Plan 06 implemented on `feat/mvp-06-notifications`; final review next
 
 ## Done
 
@@ -27,11 +27,16 @@ Last update: 2026-12-05 · Plan 05 merged to `main`; SMS legal pages ready; next
   tracking page, owner pet history, ETA recompute worker, kennel overstay worker; the seed adds three past visits
   with steps, observations, published reports and payments. Every task reviewed by reviewer-opus; two
   independent final reviews; one fix wave, approved by a scoped re-review (591/591 integration tests, no drift).
+- Plan 06 implemented on `feat/mvp-06-notifications`; final review next
+  (`docs/superpowers/plans/2026-11-18-mvp/06-notifications-sms.md`, API docs `docs/api/notifications.md`): EN/ES
+  templates, SMS providers (console, Twilio Messaging, fake), consent capture and views, outbox dispatcher,
+  sender with rechecks and retries, reminders by DB polling, Twilio inbound (STOP/START) and status webhooks,
+  Google link notice (SMS + email), privacy on `DELETE /me`. Rulings R1-R18 are in the plan.
 
 ## Next
 
-- Plan 06 (notifications by SMS), then 07 → 08 → 09. The Plan 05 SDD ledger (rulings, deferred minors) is
-  `.superpowers/sdd/05-visits-media-realtime/progress.md` (git-ignored).
+- Plan 06 final review and merge, then 07 → 08 → 09. SDD ledgers (rulings, deferred minors) are in
+  `.superpowers/sdd/<plan>/progress.md` (git-ignored).
 - Integration tests: `pnpm --filter @grooming/api test:int -- <name>` ignores the filter (full run ~7 min).
   Targeted: `cd apps/api && pnpm exec dotenv -e ../../.env -- vitest run --config vitest.int.config.mts <name>`.
   Never run two integration runs at once (shared test DB).
@@ -47,6 +52,15 @@ Last update: 2026-12-05 · Plan 05 merged to `main`; SMS legal pages ready; next
   Owner decision 2026-12-06: submit now under the owner's legal name, "doing business as Wagcast" (option A).
   **To do before the first shop signs:** file a Certificate of Assumed Name ("Wagcast") with the county clerk,
   then update the Twilio business name. An LLC later would replace it (and bring an EIN).
+- **Twilio steps for Plan 06 (owner):** buy the toll-free number and submit the verification
+  (`docs/legal/twilio-toll-free-verification.md`); create a Messaging Service and put its SID in
+  `TWILIO_MESSAGING_SERVICE_SID`; set `API_PUBLIC_URL`; set the inbound webhook URL
+  `https://<api>/v1/webhooks/twilio/inbound` in the Messaging Service (check menu names in the console;
+  see `docs/api/notifications.md`); enable Advanced Opt-Out; set `TRUST_PROXY` correctly in production;
+  turn on `SMS_NOTIFICATIONS_ENABLED=true` only after approval. The Prisma pool must allow at least 2 connections.
+- **Owner questions (Plan 06):** the ES copy "reservado"/"listo" does not agree with female or plural pets;
+  a reschedule inside 24 h sends "changed" plus a new reminder (R14); STOP then START from a never-opted-in
+  customer ends opted in (R15).
 - **Name and domain (owner, 2026-12-03):** the product name is **Wagcast**. The owner bought `wagcast.com`
   (primary) and `wagcast.app` (redirects to the primary). Before launch: rename the "Grooming" placeholder in product
   copy (code package names stay `@grooming/*`). Both domains are on Cloudflare (2026-12-03). The static
@@ -114,12 +128,11 @@ Last update: 2026-12-05 · Plan 05 merged to `main`; SMS legal pages ready; next
     of the owner and board streams;
   - ETA worker loads every RECEIVED/IN_PROGRESS visit and filters the day in code; filter by local-day bounds in
     the query.
-- Plan 06 (from 04b and 04a):
-  - consume `appointment.booked` / `appointment.changed` / `appointment.cancelled` outbox rows (payload `{ appointmentId }`);
-    the worker must skip deleted customers;
-  - link-notice `notify` decided inside the verify transaction (today a read just before it);
-  - consent capture at booking (SMS consent checkbox);
-  - scrub or detach the `notification_log` recipient on `DELETE /me`.
+- Plan 06 (from the final reviews):
+  - outbox rows that keep failing have no attempt cap (the dispatcher retries every tick);
+  - the reminder candidate query has no dedicated index (fine at MVP size);
+  - a crash after Twilio accepted a message can resend it about 2 minutes later;
+  - a status callback that arrives before `providerMessageId` is stored is dropped.
 - Plan 07: Turnstile on anonymous `POST /holds` (security-quality.md, "(call)"; anonymous holds can squat slots at
   20 per IP per 10 min); and from 04a (accept or polish): feature-off routes answer 400/401 before 404; empty `Authorization`
   counts as anonymous on `/availability`; `"unknown"` client IPs share one rate-limit bucket.

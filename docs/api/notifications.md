@@ -96,7 +96,7 @@ Twilio errors are typed so the sender can decide whether to retry:
 |---|---|---|
 | 4xx with code 21610 (recipient replied STOP) | `SmsOptedOutError` | no |
 | 4xx with code 21211, 21614 or 21408 | `SmsInvalidRecipientError` | no |
-| any other 4xx, or a 2xx without `sid` | `SmsRejectedError` | no |
+| any other 4xx (not 401, 403 or 429), or a 2xx without `sid` | `SmsRejectedError` | no |
 | 401, 403 (bad or rotated credentials, code 20003), 429, 5xx, network error, timeout | `SmsUnavailableError` | yes |
 
 A network error or timeout after Twilio accepted the request is retried and can duplicate a
@@ -127,7 +127,8 @@ Rules: every SMS starts with `Wagcast:` and names the shop; the confirmation end
 line (`Reply STOP to opt out.` / `Responde STOP para cancelar.`); no link shorteners. Every
 rendered SMS is at most 320 characters in both locales (worst case: four 12-character pet names,
 a 120-character link, a ready time). Spanish uses `la` instead of `las` for 1 o'clock times, and
-U+202F/U+00A0 from `Intl` output are normalized to plain spaces (they would force UCS-2).
+U+202F/U+00A0 from `Intl` output are normalized to plain spaces (they would force UCS-2). A sentence
+period after an `a.m.`/`p.m.` time is not doubled.
 
 ## Events
 
@@ -140,12 +141,11 @@ belong to `MediaPurgeWorker` and are never touched.
 Each event is handled in its own transaction: the event row is locked `FOR UPDATE SKIP LOCKED`,
 its log rows are inserted with `createMany({ skipDuplicates: true })`, and it is marked
 `processed_at = now`. In that same update a `customer.identity_linked` payload loses `googleEmail`
-and `notifyEmail` (only `customerId` stays; ruling R18), whether or not a row was enqueued, so those
-addresses live in the outbox only until dispatch. When the rule says skip, or the payload is malformed, or it names a row
-that does not exist in the event's organization, the event is marked processed and nothing is
-written. An error leaves the event unprocessed for the next run; other events go on.
-The run holds one connection for the advisory-lock transaction and opens a second one per
-event, so the Prisma connection pool needs at least 2 connections.
+and `notifyEmail` (`googleEmail` and `notifyEmail` are removed; ruling R18), whether or not a row was enqueued, so
+those addresses live in the outbox only until dispatch. When the rule says skip, or the payload is
+malformed, or it names a row that does not exist in the event's organization, the event is marked
+processed and nothing is written. An error leaves the event unprocessed for the next run; other events go on.
+The run holds one connection for the advisory-lock transaction and opens a second one for each event in turn, so the Prisma connection pool needs at least 2 connections.
 
 Log rows: `status QUEUED`, `channel SMS` with `provider` = `SMS_PROVIDER` (or `EMAIL` with
 `provider` `email`), `locale` = `customer.locale` (always set), `template_key`, `vars` (no `link`:
@@ -181,7 +181,8 @@ Details:
   sending applies (see [Sending](#sending)).
 - Tracking links: `TrackingLinkService.linkForOrg(orgId, appointmentId)` returns the signed token
   or `null` (unknown, other organization, no start time); `linkFor` is the request-scoped variant
-  that answers 404. `trackingUrl(webOrigin, token)` = `${webOrigin}/t/${token}`.
+  that answers 404. `trackingUrl(webOrigin, token)` = `${webOrigin}/t/${token}` (one trailing `/` on the origin is
+  dropped).
 
 ## Reminders
 
@@ -194,7 +195,8 @@ one transaction for the run).
 It reads `BOOKED` appointments of non-deleted customers whose start (`appointmentStartsAt`) is in
 `(now, now + 24 h]` (pages of 200; the query matches a drop-off time or a segment start in that
 range, then the exact start is checked). No index is dedicated to segment start or
-`drop_off_at` alone; that is fine at MVP size and worth an index if the run gets slow. For each kind, `reminderDue` in `reminder-window.ts`
+`drop_off_at` alone; that is fine at MVP size and worth an index if the run gets slow.
+For each kind, `reminderDue` in `reminder-window.ts`
 decides (all times in ms; `localHour` = the hour of `now` in the location's timezone):
 
 | Kind | Sent while | Only if the appointment was created before |
@@ -331,8 +333,7 @@ STOP writes an opt-out row (`INBOUND_STOP`) even for a customer with no consent 
 whose latest SMS consent row is `INBOUND_STOP`; a consent turned off from the profile or by
 reception stays off, and a customer never stopped gets nothing. A customer with no consent row who
 texts STOP and then START ends opted in (`INBOUND_START`): START is an explicit opt-in to our
-number (ruling R15). It has the same per-customer
-transactions and error handling as `applyStop` (`ApplyStartError`). The answer is `200`
+number (ruling R15). It has the same per-customer transactions and error handling as `applyStop` (`ApplyStartError`). The answer is `200`
 `<Response/>` (`text/xml`): Twilio Advanced Opt-Out sends the STOP/START/HELP replies itself. If
 applying the change fails the answer is `500`; the log has the error class name only. Twilio does
 not retry it, but Twilio Advanced Opt-Out still blocks sends to that phone, and the sender treats

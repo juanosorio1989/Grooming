@@ -92,8 +92,27 @@ conclusions), because this branch sends paid messages and changes consent record
   variables, and the body is rendered at send time. `DELETE /me` clears `vars` and detaches
   `customer_id`.
 - **Unicode:** Spanish accents make an SMS UCS-2 (70 characters per segment). The templates
-  keep accents. The template tests cap every rendered sample at 320 characters (EN) and 300
-  (ES).
+  keep accents. The template tests cap every rendered sample at 320 characters (EN) and 320
+  (ES, ruling R6).
+
+## Rulings made during execution
+
+- R1 `TemplateVars` has optional `startsAtEpoch` (ms) and `to` (email row recipient); not rendered.
+- R2 `applyStop` built in Task 6, reused by Task 8 (which adds `applyStart`).
+- R3 the event-table relevance rule is one pure function (`relevance.ts`) used by the dispatcher and the sender.
+- R4 customer create/update audit snapshots carry no `smsConsent`; consent changes have their own `customer.consent` audit.
+- R5 error codes are added by the task that uses them.
+- R6-R8 Spanish template rules (see the Task 2 note).
+- R9 Twilio 401/403 are retryable (`SmsUnavailableError`).
+- R10 STOP writes an `INBOUND_STOP` row even for a customer with no consent rows.
+- R11 a deleted customer is never relevant for any template.
+- R12 a Twilio timeout stays retryable (can cause one duplicate).
+- R13 the sender skips a reminder as `window_closed` past its window or outside 08:00-21:00 local.
+- R14 a reschedule creates a new reminder (spec); may add an SMS (owner question).
+- R15 STOP then START from a never-opted-in customer ends opted in (START is explicit opt-in) (owner question).
+- R16 separate webhook rate limits: inbound 120/min, status 600/min per IP.
+- R17 the sender scrubs `vars`/`customer_id` when it skips a row as `customer_deleted`.
+- R18 the dispatcher strips `googleEmail`/`notifyEmail` from `customer.identity_linked` payloads when it marks them processed.
 
 ## Global Constraints
 
@@ -217,7 +236,7 @@ Exact copy (`{x}` = formatted variable, `[ … ]` = included only when the varia
 | ready | `Wagcast: {pet} is ready for pickup at {shop}! See the report card: {link}` | `Wagcast: ¡{pet} está listo para recoger en {shop}! Mira el reporte: {link}` |
 | identity_linked | `Wagcast: A Google account ({googleEmail}) was linked to your {shop} profile. Not you? Sign in and unlink it in Profile, or reply HELP.` | `Wagcast: Se vinculó una cuenta de Google ({googleEmail}) a tu perfil de {shop}. ¿No fuiste tú? Entra y desvincúlala en Perfil, o responde AYUDA.` |
 
-Applied in Task 2 (rulings R6–R8): ES length cap 320 like EN; ES uses `la` instead of `las` for 1 o'clock times; no extra period after an `a.m.`/`p.m.` time; U+202F/U+00A0 normalized to plain spaces.
+Applied in Task 2: R6: ES cap 320 like EN; R7: `la` instead of `las` for 1 o'clock; R8: no extra period after an `a.m.`/`p.m.` time; plus U+202F/U+00A0 normalized to plain spaces.
 
 Email (link notice): subject `Google account linked to your {shop} profile` / `Cuenta de Google vinculada a tu perfil de {shop}`; text = the SMS sentence without the `Wagcast: ` prefix and without the HELP clause, then `Open your profile: {profileUrl}` / `Abre tu perfil: {profileUrl}`, then `— Wagcast`. `profileUrl` = `${WEB_ORIGIN}/me/profile`.
 
@@ -228,7 +247,7 @@ Email (link notice): subject `Google account linked to your {shop} profile` / `C
   - `confirmed with readyAt adds "Ready around 1:30 PM"`;
   - `cancelled has no link`;
   - `identity_linked contains the googleEmail and no link`;
-  - `lengths`: every key renders at most 320 characters (EN) and 300 (ES) with a 120-character link and four 12-character pet names;
+  - `lengths`: every key renders at most 320 characters (EN) and 320 (ES, ruling R6) with a 120-character link and four 12-character pet names;
   - `renderLinkNoticeEmail ES subject`.
 - [ ] **Step 2: Run** `pnpm --filter @grooming/api test -- templates` → FAIL.
 - [ ] **Step 3: Implement** `renderSms` and `renderLinkNoticeEmail` with the copy above.
