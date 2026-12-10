@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reminderDue } from "./reminder-window.js";
+import { localHourAt, reminderDue, reminderStillSendable } from "./reminder-window.js";
 
 const H = 3_600_000;
 const START = Date.UTC(2026, 11, 2, 15, 0, 0);
@@ -41,6 +41,35 @@ describe("reminderDue", () => {
       expect(reminderDue(kind, appt(), now, 21)).toBe(false);
       expect(reminderDue(kind, appt(), now, 8)).toBe(true);
       expect(reminderDue(kind, appt(), now, 20)).toBe(true);
+    }
+  });
+
+  it("DST: the local hour follows New York's offset (08:30 EDT on 2026-03-08, 07:30 EST the day before)", () => {
+    const tz = "America/New_York";
+    const dstNow = Date.UTC(2026, 2, 8, 12, 30);
+    const stdNow = Date.UTC(2026, 2, 7, 12, 30);
+    expect(localHourAt(dstNow, tz)).toBe(8);
+    expect(localHourAt(stdNow, tz)).toBe(7);
+    const a = (now: number) => ({ startsAt: now + 23 * H, createdAt: now - 72 * H });
+    expect(reminderDue("24h", a(dstNow), dstNow, localHourAt(dstNow, tz))).toBe(true);
+    expect(reminderDue("24h", a(stdNow), stdNow, localHourAt(stdNow, tz))).toBe(false);
+  });
+});
+
+describe("reminderStillSendable", () => {
+  it("true until the window closes (24h: start−22h; 2h: start−1h), never after", () => {
+    expect(reminderStillSendable("24h", START, START - 22 * H - 1, 12)).toBe(true);
+    expect(reminderStillSendable("24h", START, START - 22 * H, 12)).toBe(false);
+    expect(reminderStillSendable("2h", START, START - H - 1, 12)).toBe(true);
+    expect(reminderStillSendable("2h", START, START - H, 12)).toBe(false);
+    expect(reminderStillSendable("2h", START, START - 0.5 * H, 12)).toBe(false);
+  });
+
+  it("false outside 08:00–21:00 local", () => {
+    for (const kind of ["24h", "2h"] as const) {
+      expect(reminderStillSendable(kind, START, START - 23 * H, 7)).toBe(false);
+      expect(reminderStillSendable(kind, START, START - 23 * H, 21)).toBe(false);
+      expect(reminderStillSendable(kind, START, START - 23 * H, 8)).toBe(true);
     }
   });
 });

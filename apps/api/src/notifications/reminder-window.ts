@@ -1,8 +1,15 @@
-import { MINUTE } from "@grooming/datetime";
+import { MINUTE, utcToWall } from "@grooming/datetime";
+import type { SmsTemplateKey } from "./templates.js";
 
 const HOUR = 60 * MINUTE;
 
 export type ReminderKind = "24h" | "2h";
+
+/** Reminder template → kind; undefined for every other template. */
+export const REMINDER_KIND_OF: Readonly<Partial<Record<SmsTemplateKey, ReminderKind>>> = {
+  "appointment.reminder_24h": "24h",
+  "appointment.reminder_2h": "2h",
+};
 
 /** Reminders are sent only while the location's local hour is in `[8, 21)`. */
 export const REMINDER_FIRST_HOUR = 8;
@@ -23,7 +30,21 @@ const WINDOWS: Readonly<Record<ReminderKind, { open: number; close: number; crea
  * `localHour` is the hour (0–23) of `now` in the appointment location's timezone.
  */
 export function reminderDue(kind: ReminderKind, a: { startsAt: number; createdAt: number }, now: number, localHour: number): boolean {
-  if (localHour < REMINDER_FIRST_HOUR || localHour >= REMINDER_END_HOUR) return false;
   const w = WINDOWS[kind];
-  return now >= a.startsAt - w.open && now < a.startsAt - w.close && a.createdAt < a.startsAt - w.createdBefore;
+  return now >= a.startsAt - w.open && a.createdAt < a.startsAt - w.createdBefore && reminderStillSendable(kind, a.startsAt, now, localHour);
+}
+
+/**
+ * The send-time check for a queued reminder: true only while `now < start − close` (24 h:
+ * `start − 22 h`; 2 h: `start − 1 h`) and `localHour` is in sending hours. A reminder held up
+ * (kill switch, retries) is therefore never sent late.
+ */
+export function reminderStillSendable(kind: ReminderKind, startsAtEpoch: number, now: number, localHour: number): boolean {
+  if (localHour < REMINDER_FIRST_HOUR || localHour >= REMINDER_END_HOUR) return false;
+  return now < startsAtEpoch - WINDOWS[kind].close;
+}
+
+/** The hour (0–23) of `now` (ms since the epoch) in `timeZone` (IANA). Throws on an unknown zone. */
+export function localHourAt(now: number, timeZone: string): number {
+  return Number(utcToWall(now, timeZone).time.slice(0, 2));
 }

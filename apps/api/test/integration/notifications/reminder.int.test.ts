@@ -179,4 +179,14 @@ describe("reminder worker (BOOKED appointments → reminder notification_log row
     expect(sms.sent).toHaveLength(1);
     expect(sms.sent[0]!.body).toContain("Recordatorio");
   });
+
+  it("returns 0 while another transaction holds the notify-reminders lock", async () => {
+    await seedAppt({ dropOffAt: at(23 * H) });
+    await ctx.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('notify-reminders'))::text`;
+      expect(await worker.runOnce(NOW)).toBe(0);
+    });
+    expect(await logs()).toHaveLength(0);
+    expect(await worker.runOnce(NOW)).toBe(1);
+  });
 });

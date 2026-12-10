@@ -1,12 +1,12 @@
 import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnApplicationShutdown } from "@nestjs/common";
-import { MINUTE, utcToWall } from "@grooming/datetime";
+import { MINUTE } from "@grooming/datetime";
 import type { Prisma } from "@prisma/client";
 import { appointmentStartsAt } from "../booking/appointment-view.js";
 import { ENV, type Env } from "../config/env.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { appointmentVars, jsonVars } from "./notification-vars.js";
 import { isRelevant } from "./relevance.js";
-import { reminderDue, type ReminderKind } from "./reminder-window.js";
+import { localHourAt, reminderDue, type ReminderKind } from "./reminder-window.js";
 import type { SmsTemplateKey } from "./templates.js";
 
 const KINDS: readonly { kind: ReminderKind; key: SmsTemplateKey }[] = [
@@ -19,11 +19,6 @@ const LOOKAHEAD_MS = 24 * 60 * MINUTE;
 /** Appointments per `findMany` / `createMany` page. */
 const PAGE = 200;
 const RUN_TIMEOUT_MS = 60_000;
-
-/** The hour (0–23) of `now` in `timeZone`. */
-function localHour(now: Date, timeZone: string): number {
-  return Number(utcToWall(now.getTime(), timeZone).time.slice(0, 2));
-}
 
 /**
  * Queues appointment reminders (`appointment.reminder_24h` / `_2h`) as `notification_log` rows
@@ -135,7 +130,7 @@ export class ReminderWorker implements OnApplicationBootstrap, OnApplicationShut
     if (!customer) return [];
     const startsAt = appointmentStartsAt(a, a.segments);
     if (startsAt === null || startsAt.getTime() <= now.getTime() || startsAt.getTime() > now.getTime() + LOOKAHEAD_MS) return [];
-    const hour = localHour(now, a.location.timezone);
+    const hour = localHourAt(now.getTime(), a.location.timezone);
     const due = KINDS.filter(
       ({ kind, key }) =>
         reminderDue(kind, { startsAt: startsAt.getTime(), createdAt: a.createdAt.getTime() }, now.getTime(), hour) &&

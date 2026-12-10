@@ -9,6 +9,7 @@ import { PrismaService } from "../prisma/prisma.service.js";
 import { TrackingLinkService } from "../tracking/tracking-link.service.js";
 import { ConsentService } from "./consent.service.js";
 import { isRelevant, type RelevanceState } from "./relevance.js";
+import { localHourAt, REMINDER_KIND_OF, reminderStillSendable, type ReminderKind } from "./reminder-window.js";
 import {
   SMS_PROVIDER,
   SmsInvalidRecipientError,
@@ -46,7 +47,6 @@ const TEMPLATE_KEYS: ReadonlySet<string> = new Set<SmsTemplateKey>([
   "visit.ready",
   "customer.identity_linked",
 ]);
-const REMINDERS: ReadonlySet<SmsTemplateKey> = new Set(["appointment.reminder_24h", "appointment.reminder_2h"]);
 const VISIT_TEMPLATES: ReadonlySet<SmsTemplateKey> = new Set(["visit.received", "visit.eta_changed", "visit.ready"]);
 /** SMS templates without a tracking link. */
 const NO_LINK: ReadonlySet<SmsTemplateKey> = new Set(["appointment.cancelled", "customer.identity_linked"]);
@@ -96,8 +96,9 @@ type Outcome =
  * false, non-stale SMS rows are not claimed at all (untouched).
  *
  * Per row, in order: stale (created > 48 h ago) → SKIPPED; customer deleted → SKIPPED; SMS without
- * consent → SKIPPED; state no longer relevant (`isRelevant`) or a reminder whose start changed →
- * SKIPPED; no tracking link → SKIPPED; then render and send. Logs carry the row id, template key,
+ * consent → SKIPPED; state no longer relevant (`isRelevant`), a reminder whose start changed, or a
+ * reminder past its window or outside 08:00–21:00 location time (`window_closed`) → SKIPPED; no
+ * tracking link → SKIPPED; then render and send. Logs carry the row id, template key,
  * status and error code only: never a phone, an email, a body or `vars`.
  */
 @Injectable()
@@ -228,8 +229,12 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
     const vars = asVars(row.vars);
     const state = await this.state(row, key);
     if (!isRelevant(key, { customerDeleted: false, ...state }, now)) return { kind: "skipped", error: "not_relevant" };
-    if (REMINDERS.has(key) && (typeof vars.startsAtEpoch !== "number" || vars.startsAtEpoch !== state.appointment?.startsAt?.getTime())) {
-      return { kind: "skipped", error: "start_changed" };
+    const reminderKind = REMINDER_KIND_OF[key];
+    if (reminderKind !== undefined) {
+      if (typeof vars.startsAtEpoch !== "number" || vars.startsAtEpoch !== state.appointment?.startsAt?.getTime()) {
+        return { kind: "skipped", error: "start_changed" };
+      }
+      if (!reminderSendableNow(reminderKind, vars, now)) return { kind: "skipped", error: "window_closed" };
     }
 
     const locale: Locale = row.locale === "es" ? "es" : "en";
@@ -366,4 +371,16 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
 /** The stored `vars` as `TemplateVars` (a copy; `renderSms` checks what each template needs). */
 function asVars(v: unknown): TemplateVars {
   return v !== null && typeof v === "object" && !Array.isArray(v) ? ({ ...(v as object) } as TemplateVars) : ({} as TemplateVars);
+}
+
+/** A reminder's window and sending hours at `now`, in `vars.timezone`; false when the timezone is missing or unknown. */
+function reminderSendableNow(kind: ReminderKind, vars: TemplateVars, now: Date): boolean {
+  if (typeof vars.startsAtEpoch !== "number" || typeof vars.timezone !== "string") return false;
+  let hour: number;
+  try {
+    hour = localHourAt(now.getTime(), vars.timezone);
+  } catch {
+    return false;
+  }
+  return reminderStillSendable(kind, vars.startsAtEpoch, now.getTime(), hour);
 }

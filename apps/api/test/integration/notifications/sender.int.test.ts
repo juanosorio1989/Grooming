@@ -240,13 +240,50 @@ describe("notification sender (notification_log → SMS / email)", () => {
     const current = await queue({ templateKey: "appointment.reminder_24h", appointmentId, vars: vars(DROP_OFF) });
     const noEpoch = await queue({ templateKey: "appointment.reminder_2h", appointmentId, vars: { shop: "Main", timezone: TZ, petNames: ["Max"], startsAt: DROP_OFF.toISOString() } });
 
-    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 2, failed: 0 });
+    // 10:00 in New York, inside the 24 h window of DROP_OFF (NOW itself is 07:00 local).
+    expect(await worker.runOnce(new Date(DROP_OFF.getTime() - 23 * HOUR))).toEqual({ sent: 1, skipped: 2, failed: 0 });
 
     expect(await log(changed)).toMatchObject({ status: "SKIPPED", error: "start_changed" });
     expect(await log(noEpoch)).toMatchObject({ status: "SKIPPED", error: "start_changed" });
     expect(await log(current)).toMatchObject({ status: "SENT" });
     expect(sms.sent).toHaveLength(1);
     expect(sms.sent[0]!.body).toContain("Reminder");
+  });
+
+  it("never sends a reminder late: after its window or outside 08:00–21:00 location time → window_closed", async () => {
+    await consent(true);
+    const { appointmentId } = await seedAppt();
+    const vars = { shop: "Main", timezone: TZ, petNames: ["Max"], startsAt: DROP_OFF.toISOString(), startsAtEpoch: DROP_OFF.getTime() };
+    const twoH = await queue({ templateKey: "appointment.reminder_2h", appointmentId, vars });
+    // DROP_OFF − 30 min = 08:30 New York: in sending hours, but past start − 1 h.
+    expect(await worker.runOnce(new Date(DROP_OFF.getTime() - 30 * MIN))).toEqual({ sent: 0, skipped: 1, failed: 0 });
+    expect(await log(twoH)).toMatchObject({ status: "SKIPPED", error: "window_closed" });
+
+    const { appointmentId: lateId } = await seedAppt({ dropOffAt: new Date("2026-12-03T02:30:00.000Z") }); // 21:30 New York
+    const lateStart = new Date("2026-12-03T02:30:00.000Z");
+    const day = await queue({
+      templateKey: "appointment.reminder_24h",
+      appointmentId: lateId,
+      vars: { ...vars, startsAt: lateStart.toISOString(), startsAtEpoch: lateStart.getTime() },
+    });
+    // 22:00 New York the day before: inside [start − 24 h, start − 22 h) but after 21:00.
+    expect(await worker.runOnce(new Date("2026-12-02T03:00:00.000Z"))).toEqual({ sent: 0, skipped: 1, failed: 0 });
+    expect(await log(day)).toMatchObject({ status: "SKIPPED", error: "window_closed" });
+    expect(sms.sent).toEqual([]);
+  });
+
+  it("sends a reminder inside its window and sending hours", async () => {
+    await consent(true);
+    const start = new Date("2026-12-02T18:00:00.000Z"); // 13:00 New York
+    const { appointmentId } = await seedAppt({ dropOffAt: start });
+    const id = await queue({
+      templateKey: "appointment.reminder_2h",
+      appointmentId,
+      vars: { shop: "Main", timezone: TZ, petNames: ["Max"], startsAt: start.toISOString(), startsAtEpoch: start.getTime() },
+    });
+
+    expect(await worker.runOnce(new Date(start.getTime() - 90 * MIN))).toEqual({ sent: 1, skipped: 0, failed: 0 });
+    expect(await log(id)).toMatchObject({ status: "SENT" });
   });
 
   it("deleted customer → SKIPPED", async () => {

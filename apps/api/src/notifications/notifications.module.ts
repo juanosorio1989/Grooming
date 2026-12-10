@@ -27,10 +27,11 @@ function smsProviderFactory(env: Env): SmsProvider {
 /**
  * Notification SMS (and the email channel through `MailModule`). Exports `SMS_PROVIDER` and
  * `ConsentService`; runs `DispatcherWorker` (outbox → notification_log), `ReminderWorker`
- * (BOOKED appointments → reminder rows) and `SenderWorker` (notification_log → SMS / email). Imports mail, audit and tracking (for `TrackingLinkService`;
- * tracking → media → pets → auth never import this module), so the customers, booking and
- * visits modules can import it without a cycle; keep it that way (the workers import only event
- * constants and pure helpers from those folders).
+ * (BOOKED appointments → reminder rows) and `SenderWorker` (notification_log → SMS / email).
+ * Imports mail, audit and tracking (for `TrackingLinkService`; tracking → media → pets → auth
+ * never import this module), so the customers, booking and visits modules can import it without
+ * a cycle; keep it that way (the workers import only event constants and pure helpers from those
+ * folders).
  */
 @Module({
   imports: [MailModule, AuditModule, TrackingModule],

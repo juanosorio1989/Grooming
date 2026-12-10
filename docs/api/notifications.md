@@ -191,7 +191,8 @@ one transaction for the run).
 
 It reads `BOOKED` appointments of non-deleted customers whose start (`appointmentStartsAt`) is in
 `(now, now + 24 h]` (pages of 200; the query matches a drop-off time or a segment start in that
-range, then the exact start is checked). For each kind, `reminderDue` in `reminder-window.ts`
+range, then the exact start is checked). No index is dedicated to segment start or
+`drop_off_at` alone; that is fine at MVP size and worth an index if the run gets slow. For each kind, `reminderDue` in `reminder-window.ts`
 decides (all times in ms; `localHour` = the hour of `now` in the location's timezone):
 
 | Kind | Sent while | Only if the appointment was created before |
@@ -200,8 +201,11 @@ decides (all times in ms; `localHour` = the hour of `now` in the location's time
 | `2h` | `[start − 2 h, start − 1 h)` | `start − 3 h` |
 
 Both only while `8 ≤ localHour < 21` (08:00 to 21:00 location time). Outside its window a
-reminder is never queued late: a window that falls entirely outside those hours queues nothing
-(for example a 09:00 start never gets a 2 h reminder, its window being 07:00 to 08:00).
+reminder is never sent late: a window that falls entirely outside those hours queues nothing
+(for example a 09:00 start never gets a 2 h reminder, its window being 07:00 to 08:00), and the
+sender rechecks a queued reminder with `reminderStillSendable(kind, startsAtEpoch, now, localHour)`
+(`now < start − 22 h` or `start − 1 h`, and the same hours, in `vars.timezone`). A reminder held
+up past that (kill switch, retries) is skipped as `window_closed`, never sent.
 
 Rows are like the dispatcher's (`QUEUED`, `SMS`, `provider` = `SMS_PROVIDER`, customer locale,
 `next_attempt_at = now`, `vars` = `shop`, `timezone`, `petNames`, `startsAt`) plus
@@ -250,6 +254,7 @@ Per row, in this order (`error` holds the code):
 | 3 | SMS only: current SMS consent is not granted | `SKIPPED` `no_consent` |
 | 4 | `isRelevant(key, current state, now)` is false (appointment status and start; visit status, the visit read from the source outbox event's `visitId`) | `SKIPPED` `not_relevant` |
 | 4 | reminders: `vars.startsAtEpoch` missing or not the current start | `SKIPPED` `start_changed` |
+| 4 | reminders: past the window's end (24 h: `start − 22 h`; 2 h: `start − 1 h`) or outside 08:00–21:00 in `vars.timezone` (missing or unknown timezone included) | `SKIPPED` `window_closed` |
 | 5 | templates with a link: `TrackingLinkService.linkForOrg` returns `null` | `SKIPPED` `no_link` |
 
 Then the message is rendered and sent. SMS: `renderSms` with `vars.link =
