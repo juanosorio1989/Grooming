@@ -139,7 +139,9 @@ belong to `MediaPurgeWorker` and are never touched.
 
 Each event is handled in its own transaction: the event row is locked `FOR UPDATE SKIP LOCKED`,
 its log rows are inserted with `createMany({ skipDuplicates: true })`, and it is marked
-`processed_at = now`. When the rule says skip, or the payload is malformed, or it names a row
+`processed_at = now`. In that same update a `customer.identity_linked` payload loses `googleEmail`
+and `notifyEmail` (only `customerId` stays; ruling R18), whether or not a row was enqueued, so those
+addresses live in the outbox only until dispatch. When the rule says skip, or the payload is malformed, or it names a row
 that does not exist in the event's organization, the event is marked processed and nothing is
 written. An error leaves the event unprocessed for the next run; other events go on.
 The run holds one connection for the advisory-lock transaction and opens a second one per
@@ -238,7 +240,10 @@ only `provider_message_id` and `sent_at` are recorded, so the delivery status ca
 
 **Privacy on `DELETE /me`.** In the deletion transaction the customer's `QUEUED` rows become
 `SKIPPED` `customer_deleted`, and every row of the customer gets `vars = {}` and
-`customer_id = null`; a row with no customer is always skipped (recheck 2 below). See
+`customer_id = null`; a row with no customer is always skipped (recheck 2 below). A row queued
+after the deletion (a dispatch that read the customer before `DELETE /me` committed) is caught by
+that recheck: its `SKIPPED` `customer_deleted` write also sets `vars = {}` and `customer_id = null`
+(ruling R17). The dispatcher does not lock the customer, which would deadlock against `DELETE /me`. See
 [account deletion](customers.md#account-deletion-delete-me).
 
 **Duplicates on timeout (ruling R12).** A Twilio timeout or network error is retryable
@@ -255,7 +260,7 @@ Per row, in this order (`error` holds the code):
 | # | Check | Result |
 |---|---|---|
 | 1 | created more than 48 h before `now` | `SKIPPED` `stale` |
-| 2 | customer deleted (or the row has no customer) | `SKIPPED` `customer_deleted` |
+| 2 | customer deleted (or the row has no customer) | `SKIPPED` `customer_deleted`, with `vars = {}` and `customer_id = null` |
 | 3 | SMS only: current SMS consent is not granted | `SKIPPED` `no_consent` |
 | 4 | `isRelevant(key, current state, now)` is false (appointment status and start; visit status, the visit read from the source outbox event's `visitId`) | `SKIPPED` `not_relevant` |
 | 4 | reminders: `vars.startsAtEpoch` missing or not the current start | `SKIPPED` `start_changed` |

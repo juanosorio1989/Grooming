@@ -89,7 +89,8 @@ transaction: it locks the customer with that phone `FOR UPDATE` (customer first,
 branch-wide lock order) or inserts it (`ON CONFLICT DO NOTHING`); only a row this verify
 inserted counts as new. A customer committed by a concurrent request while the verify
 waits on the insert counts as existing and gets the notice. The
-[notification dispatcher](notifications.md#events) turns the row into the notice.
+[notification dispatcher](notifications.md#events) turns the row into the notice and removes
+`googleEmail` and `notifyEmail` from the payload when it marks the row processed.
 
 ## Cookies
 

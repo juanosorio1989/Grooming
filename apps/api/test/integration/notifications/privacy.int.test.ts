@@ -3,6 +3,7 @@ import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { GOOGLE_JWKS } from "../../../src/auth/google/google-jwks.js";
 import { IDENTITY_LINKED_EVENT } from "../../../src/auth/google/identity-link.service.js";
+import { DispatcherWorker } from "../../../src/notifications/dispatcher.worker.js";
 import { FakeSmsProvider } from "../../../src/notifications/fake-sms.provider.js";
 import { SenderWorker } from "../../../src/notifications/sender.worker.js";
 import { SMS_PROVIDER } from "../../../src/notifications/sms-provider.js";
@@ -124,6 +125,44 @@ describe("DELETE /me and the notification log", () => {
       vars: VARS,
     });
   });
+
+  it("a row queued after the deletion is skipped and scrubbed by the sender (R17)", async () => {
+    expect((await deleteMe()).status).toBe(204);
+    // Inserted late, e.g. by a dispatch that read the customer before DELETE /me committed.
+    const late = await logRow({ status: "QUEUED" });
+
+    await ctx.app.get(SenderWorker).runOnce();
+    expect(ctx.app.get<FakeSmsProvider>(SMS_PROVIDER).sent).toHaveLength(0);
+    expect(await ctx.prisma.notificationLog.findUniqueOrThrow({ where: { id: late } })).toMatchObject({
+      status: "SKIPPED",
+      error: "customer_deleted",
+      customerId: null,
+      vars: {},
+    });
+  });
+
+  it("dispatch strips the email addresses from a processed identity_linked payload (R18)", async () => {
+    const event = await ctx.prisma.outboxEvent.create({
+      data: {
+        organizationId: f.orgId,
+        type: IDENTITY_LINKED_EVENT,
+        payload: { customerId: f.customerId, googleEmail: "g@example.test", notifyEmail: "owner@example.test" },
+      },
+    });
+    const other = await ctx.prisma.outboxEvent.create({
+      data: { organizationId: f.orgId, type: IDENTITY_LINKED_EVENT, payload: { customerId: f.customerId, googleEmail: "g2@example.test" } },
+    });
+
+    expect(await ctx.app.get(DispatcherWorker).runOnce()).toBe(2);
+
+    for (const id of [event.id, other.id]) {
+      const row = await ctx.prisma.outboxEvent.findUniqueOrThrow({ where: { id } });
+      expect(row.processedAt).not.toBeNull();
+      expect(row.payload).toEqual({ customerId: f.customerId });
+    }
+    // The log rows carry what the sender needs.
+    expect(await ctx.prisma.notificationLog.count({ where: { outboxEventId: event.id } })).toBe(2);
+  });
 });
 
 const PHONE = "+13055550210";
@@ -201,7 +240,7 @@ describe("Google link notice decided in the verify transaction", () => {
         pending = verify(agent, ticket).then((r) => r);
         const deadline = Date.now() + 10_000;
         for (;;) {
-          const [w] = await ctx.prisma.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`;
+          const [w] = await ctx.prisma.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND locktype = 'transactionid'`;
           if ((w?.n ?? 0) > 0) break;
           if (Date.now() > deadline) throw new Error("verify never waited on the uncommitted customer");
           await new Promise((r) => setTimeout(r, 25));

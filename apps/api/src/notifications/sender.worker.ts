@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnApplicationShutdown } from "@nestjs/common";
 import type { Locale } from "@grooming/contracts";
 import { IdSchema } from "@grooming/contracts";
-import type { NotificationStatus } from "@prisma/client";
+import type { NotificationStatus, Prisma } from "@prisma/client";
 import { appointmentStartsAt } from "../booking/appointment-view.js";
 import { ENV, type Env } from "../config/env.js";
 import { MAILER, type Mailer } from "../mail/mailer.js";
@@ -334,13 +334,24 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
   /** Writes the outcome by id, only while the row is still QUEUED (a concurrent skip, e.g. `DELETE /me`, wins). */
   private async finish(row: ClaimedRow, o: Outcome, now: Date): Promise<void> {
     if (o.kind === "hold") return;
-    let data: { status: NotificationStatus; error: string | null; nextAttemptAt: Date | null; attempts?: number; sentAt?: Date; providerMessageId?: string | null };
+    let data: {
+      status: NotificationStatus;
+      error: string | null;
+      nextAttemptAt: Date | null;
+      attempts?: number;
+      sentAt?: Date;
+      providerMessageId?: string | null;
+      vars?: Prisma.InputJsonObject;
+      customerId?: null;
+    };
     switch (o.kind) {
       case "sent":
         data = { status: "SENT", error: null, nextAttemptAt: null, attempts: row.attempts + 1, sentAt: now, providerMessageId: o.providerMessageId };
         break;
       case "skipped":
         data = { status: "SKIPPED", error: o.error, nextAttemptAt: null };
+        // Ruling R17: a row queued after DELETE /me (or that it missed) keeps no personal data.
+        if (o.error === "customer_deleted") data = { ...data, vars: {}, customerId: null };
         break;
       case "failed": {
         const attempts = row.attempts + 1;

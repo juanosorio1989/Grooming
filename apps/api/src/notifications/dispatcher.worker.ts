@@ -48,13 +48,17 @@ type Plan = { rows: Prisma.NotificationLogCreateManyInput[] } | { skip: string }
  *
  * Each event is handled in its own transaction: the row is locked `FOR UPDATE SKIP LOCKED`
  * (still unprocessed), its log rows are inserted (`skipDuplicates` on `dedupe_key`) and it is
- * marked `processed_at = now`, so a failure on one event never blocks the others. When the
+ * marked `processed_at = now` (a `customer.identity_linked` payload also loses `googleEmail` and
+ * `notifyEmail`, ruling R18), so a failure on one event never blocks the others. When the
  * event table's rule (`isRelevant`) says skip, or the event is malformed or names a row that
  * does not exist in its organization, it is marked processed and nothing is written.
  * Consent is not checked here: the sender checks it at send time.
  * Holds one connection for the advisory-lock transaction and a second one per event, so the
  * Prisma pool needs at least 2 connections.
  */
+/** `customer.identity_linked` payload keys removed when the event is processed. */
+const LINK_PAYLOAD_EMAIL_KEYS = ["googleEmail", "notifyEmail"] as const;
+
 @Injectable()
 export class DispatcherWorker implements OnApplicationBootstrap, OnApplicationShutdown {
   private readonly logger = new Logger(DispatcherWorker.name);
@@ -137,7 +141,13 @@ export class DispatcherWorker implements OnApplicationBootstrap, OnApplicationSh
       } else if (plan.rows.length > 0) {
         await tx.notificationLog.createMany({ data: plan.rows, skipDuplicates: true });
       }
-      await tx.outboxEvent.update({ where: { id: row.id }, data: { processedAt: now } });
+      // Ruling R18: the email addresses of a link notice live only until dispatch (the log rows carry
+      // what the sender needs); `customerId` stays.
+      await tx.$executeRaw`
+        UPDATE outbox_event SET processed_at = ${now},
+          payload = CASE WHEN type = ${IDENTITY_LINKED_EVENT} AND jsonb_typeof(payload) = 'object'
+            THEN payload - ${[...LINK_PAYLOAD_EMAIL_KEYS]}::text[] ELSE payload END
+        WHERE id = ${row.id}::uuid`;
       return true;
     });
   }
