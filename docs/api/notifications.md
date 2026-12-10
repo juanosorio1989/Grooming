@@ -245,7 +245,7 @@ only `provider_message_id` and `sent_at` are recorded, so the delivery status ca
 
 **Privacy on `DELETE /me`.** In the deletion transaction the customer's `QUEUED` rows become
 `SKIPPED` `customer_deleted`, and every row of the customer gets `vars = {}` and
-`customer_id = null`; a row with no customer is always skipped (recheck 2 below). A row queued
+`customer_id = null`; a row with no customer is always skipped (check 1 below). A row queued
 after the deletion (a dispatch that read the customer before `DELETE /me` committed) is caught by
 that recheck: its `SKIPPED` `customer_deleted` write also sets `vars = {}` and `customer_id = null`
 (ruling R17). The dispatcher takes no explicit customer lock, but its log insert takes an FK
@@ -272,13 +272,13 @@ Per row, in this order (`error` holds the code):
 | 1 | customer deleted (or the row has no customer); first, so a late row is always scrubbed (ruling R23) | `SKIPPED` `customer_deleted`, with `vars = {}` and `customer_id = null` |
 | 2 | created more than 48 h before `now` | `SKIPPED` `stale` |
 | 3 | SMS while `SMS_NOTIFICATIONS_ENABLED=false` | `SKIPPED` `disabled` |
-| 3 | SMS only: current SMS consent is not granted | `SKIPPED` `no_consent` |
-| 4 | `isRelevant(key, current state, now)` is false (appointment status and start; visit status, the visit read from the source outbox event's `visitId`) | `SKIPPED` `not_relevant` |
-| 4 | `appointment.confirmed` / `appointment.changed`: `startsAt`, `readyAt` and `petNames` are rebuilt from the current appointment (`appointmentVars`, as the dispatcher does), so a stale time is never rendered (ruling R21) | (no pets left: `SKIPPED` `not_relevant`) |
-| 4 | `visit.eta_changed`: `vars.readyAt` is not the visit's current `eta_notified_eta` (a newer notice exists) | `SKIPPED` `superseded` |
-| 4 | reminders: `vars.startsAtEpoch` missing or not the current start | `SKIPPED` `start_changed` |
-| 4 | reminders: past the window's end (24 h: `start − 22 h`; 2 h: `start − 1 h`) or outside 08:00–21:00 in `vars.timezone` (missing or unknown timezone included) | `SKIPPED` `window_closed` |
-| 5 | templates with a link: `TrackingLinkService.linkForOrg` returns `null` | `SKIPPED` `no_link` |
+| 4 | SMS only: current SMS consent is not granted | `SKIPPED` `no_consent` |
+| 5 | `isRelevant(key, current state, now)` is false (appointment status and start; visit status, the visit read from the source outbox event's `visitId`) | `SKIPPED` `not_relevant` |
+| 5 | `appointment.confirmed` / `appointment.changed`: `startsAt`, `readyAt` and `petNames` are rebuilt from the current appointment (`appointmentVars`, as the dispatcher does), so a stale time is never rendered (ruling R21) | (no pets left: `SKIPPED` `not_relevant`) |
+| 5 | `visit.eta_changed`: `vars.readyAt` is not the visit's current `eta_notified_eta` (a newer notice exists) | `SKIPPED` `superseded` |
+| 5 | reminders: `vars.startsAtEpoch` missing or not the current start | `SKIPPED` `start_changed` |
+| 5 | reminders: past the window's end (24 h: `start − 22 h`; 2 h: `start − 1 h`) or outside 08:00–21:00 in `vars.timezone` (missing or unknown timezone included) | `SKIPPED` `window_closed` |
+| 6 | templates with a link: `TrackingLinkService.linkForOrg` returns `null` | `SKIPPED` `no_link` |
 
 Then the message is rendered and sent. SMS: `renderSms` with `vars.link =
 trackingUrl(WEB_ORIGIN, token)`, to `customer.phone_e164`, with status callback

@@ -185,7 +185,7 @@ describe("notification sender (notification_log → SMS / email)", () => {
 
     expect(sms.sent).toEqual([]);
     expect(await log(id)).toMatchObject({ status: "SKIPPED", error: "disabled", attempts: 0, nextAttemptAt: null });
-    // Stale is checked first.
+    // Stale is checked before the kill switch (the customer check runs first).
     expect(await log(stale)).toMatchObject({ status: "SKIPPED", error: "stale" });
     // The SMS kill switch does not touch email.
     expect(await log(email)).toMatchObject({ status: "SENT" });

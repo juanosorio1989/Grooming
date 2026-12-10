@@ -119,6 +119,7 @@ conclusions), because this branch sends paid messages and changes consent record
 - R22 `appointment.changed` is written only when the appointment start or `estimated_ready_at` changed (segment move and `replaceSlot`), so staff-only moves send nothing.
 - R23 the sender checks "customer deleted/missing" first (any late row is scrubbed), and clears `vars` of every final `customer.identity_linked` row.
 - R24 `DELETE /me` reruns its transaction once on a deadlock (`40P01`) or serialization failure (`40001`), e.g. against the dispatcher's FK `FOR KEY SHARE`; a second abort is 409 `CONFLICT`.
+- R25 since R21, a booking whose start is already past at dispatch (a staff booking for the current slot) gets no confirmation SMS; the customer is at the shop.
 
 ## Global Constraints
 

@@ -37,7 +37,7 @@ export function reminderDue(kind: ReminderKind, a: { startsAt: number; createdAt
 /**
  * The send-time check for a queued reminder: true only while `now < start − close` (24 h:
  * `start − 22 h`; 2 h: `start − 1 h`) and `localHour` is in sending hours. A reminder held up
- * (kill switch, retries) is therefore never sent late.
+ * (retries) is therefore never sent late.
  */
 export function reminderStillSendable(kind: ReminderKind, startsAtEpoch: number, now: number, localHour: number): boolean {
   if (localHour < REMINDER_FIRST_HOUR || localHour >= REMINDER_END_HOUR) return false;
