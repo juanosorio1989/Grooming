@@ -236,6 +236,11 @@ the message but before the result is written can send it twice. When the message
 row is no longer `QUEUED` (for example `DELETE /me` skipped it meanwhile), its status is kept and
 only `provider_message_id` and `sent_at` are recorded, so the delivery status callback can match it.
 
+**Privacy on `DELETE /me`.** In the deletion transaction the customer's `QUEUED` rows become
+`SKIPPED` `customer_deleted`, and every row of the customer gets `vars = {}` and
+`customer_id = null`; a row with no customer is always skipped (recheck 2 below). See
+[account deletion](customers.md#account-deletion-delete-me).
+
 **Duplicates on timeout (ruling R12).** A Twilio timeout or network error is retryable
 (`SmsUnavailableError`). If Twilio had already accepted the message, the retry sends one
 duplicate: a duplicate costs cents, while a missed confirmation is worse.

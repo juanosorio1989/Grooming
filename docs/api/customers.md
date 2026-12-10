@@ -75,7 +75,10 @@ Postgres aborts one side and it answers `409 CONFLICT`; the client retries.
    name and phone cleared and empty allergies and temperament; live pets get `deletedAt`.
 3. Identities deleted; unprocessed outbox rows whose `payload.customerId` is this customer, or whose
    `payload.appointmentId` is one of their appointments, deleted. Processed rows stay.
-4. Customer: `name`, `email`, `emergencyPhone`, private notes cleared, `phone = "deleted:<id>"`
+4. Notification log: the customer's `QUEUED` rows become `SKIPPED` `customer_deleted` (nothing is
+   sent afterwards); every row of the customer gets `vars = {}` and `customer_id = null`. Status,
+   error code, provider message id and times stay for the shop's delivery records.
+   Customer: `name`, `email`, `emergencyPhone`, private notes cleared, `phone = "deleted:<id>"`
    (keeps the per-organization phone index unique), `deletedAt` set. Consents stay as evidence.
    A `cancel_reason` staff typed on one of the customer's appointments stays: it is the shop's own
    record (it is never in the audit and the customer never sees it).

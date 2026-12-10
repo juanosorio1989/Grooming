@@ -8,6 +8,7 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
+import type { Prisma } from "@prisma/client";
 import type { Request, Response } from "express";
 import type { Locale, OtpStartResponse, OtpVerifyResponse } from "@grooming/contracts";
 import { AuditService } from "../../audit/audit.service.js";
@@ -104,27 +105,13 @@ export class OtpService {
       ticket = data && data.orgId === orgId ? data : null;
     }
 
-    const key = { organizationId_phoneE164: { organizationId: orgId, phoneE164: req.phone } };
-    const existing = await this.prisma.customer.findUnique({ where: key, select: { deletedAt: true } });
-    // A soft-deleted customer keeps the phone until plan 04 anonymization frees it.
-    if (existing?.deletedAt) throw new UnauthorizedException({ code: "UNAUTHORIZED" });
-
     const now = new Date();
     const locale = req.locale ?? (await this.defaultLocale(orgId));
     const ip = requestMeta(httpReq).ip;
     const { customer, outcome } = await this.prisma.$transaction(async (tx) => {
-      const customer = await tx.customer.upsert({
-        where: key,
-        create: {
-          organizationId: orgId,
-          phoneE164: req.phone,
-          locale,
-          createdVia: "ONLINE",
-          phoneVerifiedAt: now,
-        },
-        update: { phoneVerifiedAt: now },
-        select: { id: true, name: true },
-      });
+      // Customer first (the branch-wide lock order); whether it existed before this verify is
+      // decided here, under its row lock, never from a read before the transaction.
+      const customer = await this.lockOrCreateCustomer(tx, { orgId, phone: req.phone, locale, now });
       let outcome: LinkOutcome | null = null;
       if (ticket) {
         outcome = await this.identityLink.linkInTx(tx, {
@@ -134,7 +121,7 @@ export class OtpService {
           email: ticket.email,
           name: ticket.name,
           // A customer created in this verify gets no link notice.
-          notify: existing !== null,
+          notify: customer.existed,
           actorIp: ip,
         });
       }
@@ -155,6 +142,40 @@ export class OtpService {
     const tokens = await this.sessions.start({ type: "CUSTOMER", id: customer.id }, httpReq, res);
     if (linkTicket === undefined) return { ...tokens, isNew };
     return { ...tokens, isNew, identityLinked: outcome === "LINKED" || outcome === "ALREADY_LINKED" };
+  }
+
+  /**
+   * Locks the customer with this phone `FOR UPDATE`, creating it when missing. `existed` is false only
+   * when this call inserted the row. A concurrent insert of the same phone makes the INSERT wait for
+   * that transaction; once it commits, the row is locked here and counts as existing. 401 for a
+   * soft-deleted customer that still holds the phone (plan 04 anonymization frees it).
+   */
+  private async lockOrCreateCustomer(
+    tx: Prisma.TransactionClient,
+    a: { orgId: string; phone: string; locale: string; now: Date },
+  ): Promise<{ id: string; name: string | null; existed: boolean }> {
+    const lock = async () =>
+      (
+        await tx.$queryRaw<{ id: string; name: string | null; deleted_at: Date | null }[]>`
+          SELECT id::text AS id, name, deleted_at FROM customer
+          WHERE organization_id = ${a.orgId}::uuid AND phone_e164 = ${a.phone}
+          FOR UPDATE`
+      )[0];
+    let row = await lock();
+    let existed = true;
+    if (!row) {
+      // ON CONFLICT DO NOTHING: a lost race gives count 0 instead of a P2002, which would abort the transaction.
+      const { count } = await tx.customer.createMany({
+        data: [{ organizationId: a.orgId, phoneE164: a.phone, locale: a.locale, createdVia: "ONLINE", phoneVerifiedAt: a.now }],
+        skipDuplicates: true,
+      });
+      existed = count === 0;
+      row = await lock();
+      if (!row) throw new Error("customer row missing after insert");
+    }
+    if (row.deleted_at) throw new UnauthorizedException({ code: "UNAUTHORIZED" });
+    if (existed) await tx.customer.update({ where: { id: row.id }, data: { phoneVerifiedAt: a.now } });
+    return { id: row.id, name: row.name, existed };
   }
 
   /** Provider rate limit → 429; any other provider failure → 503. */

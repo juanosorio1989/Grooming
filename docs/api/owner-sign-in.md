@@ -84,8 +84,12 @@ that creates a new link, writes one `outbox_event` row in the same transaction
 | `payload.googleEmail` | the Google account email (message body only) |
 | `payload.notifyEmail` | `customer.email` read before the link sets it; `null` when it was empty |
 
-A customer created in the same verify gets no row. Plan 06 adds the worker that
-sends the notice; until then rows accumulate.
+A customer created in the same verify gets no row. Verify decides this inside its
+transaction: it locks the customer with that phone `FOR UPDATE` (customer first, the
+branch-wide lock order) or inserts it (`ON CONFLICT DO NOTHING`); only a row this verify
+inserted counts as new. A customer committed by a concurrent request while the verify
+waits on the insert counts as existing and gets the notice. The
+[notification dispatcher](notifications.md#events) turns the row into the notice.
 
 ## Cookies
 

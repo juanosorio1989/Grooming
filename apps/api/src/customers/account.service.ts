@@ -147,7 +147,9 @@ export class AccountService {
    *    `deletedAt = now` (already removed pets keep their deletion time).
    * 3. Identities deleted; unprocessed outbox rows whose payload names this customer or one of
    *    their appointments deleted.
-   * 4. Customer anonymized (`phoneE164 = "deleted:" + id` keeps the per-org unique index),
+   * 4. Notification log: QUEUED rows → SKIPPED `customer_deleted`; every row of the customer gets
+   *    `vars = {}` and `customer_id = null` (status, error, provider id and times stay).
+   *    Customer anonymized (`phoneE164 = "deleted:" + id` keeps the per-org unique index),
    *    `deletedAt = now`. Consents stay as evidence.
    * 5. Customer refresh tokens revoked.
    * 6. PII keys stripped from this customer's audit rows, then audit `customer.delete`.
@@ -190,6 +192,14 @@ export class AccountService {
           AND (payload->>'customerId' = ${customerId}
             OR payload->>'appointmentId' IN (
               SELECT id::text FROM appointment WHERE organization_id = ${orgId}::uuid AND customer_id = ${customerId}::uuid))`;
+
+      // Notification log: nothing queued may go out, and no row keeps the owner's data. The sender
+      // finishes rows only `WHERE status = 'QUEUED'`, and skips a row whose customer is gone.
+      await tx.notificationLog.updateMany({
+        where: { organizationId: orgId, customerId, status: "QUEUED" },
+        data: { status: "SKIPPED", error: "customer_deleted", nextAttemptAt: null },
+      });
+      await tx.notificationLog.updateMany({ where: { organizationId: orgId, customerId }, data: { vars: {}, customerId: null } });
 
       await tx.customer.update({
         where: { id: customerId },
