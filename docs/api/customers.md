@@ -3,7 +3,11 @@
 Paths under `/v1`. Contracts: `packages/contracts/src/customers.ts`.
 
 `CustomerView`: `id, name (null until entered), phone, email, locale, emergencyPhone, smsConsent, createdAt`.
-`smsConsent` and the `smsConsent?` write fields below: see [Notifications](notifications.md#overview).
+`smsConsent` is the customer's current SMS consent (latest SMS consent row, `false` when none). A
+`smsConsent?` write field below appends a consent row only when the value changes (source `RECEPTION` for
+staff, `PROFILE` for `/me`) and then writes audit `customer.consent`; omitted = unchanged. The
+`customer.create` / `customer.update` audit snapshots never include it. See
+[Notifications](notifications.md#consent).
 Staff responses add `privateNotes` (decrypted with `Encryptor`, AES-256-GCM in `customer.private_notes_enc`)
 for OWNER and RECEPTION only; EMPLOYEE responses omit the field. Soft-deleted customers (`deletedAt`) are hidden.
 

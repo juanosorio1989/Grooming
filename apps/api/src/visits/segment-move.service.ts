@@ -9,6 +9,7 @@ import { APPOINTMENT_CHANGED_EVENT } from "../booking/appointments.service.js";
 import { PetRequestResolver } from "../booking/pet-requests.js";
 import { engineError, slotFromSegments, verdictError, type SegmentRow } from "../booking/slot-codec.js";
 import { LocationService } from "../location/location.service.js";
+import { ConsentService } from "../notifications/consent.service.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { RealtimeService } from "../realtime/realtime.service.js";
 import { TenancyService } from "../tenancy/tenancy.service.js";
@@ -67,6 +68,7 @@ export class SegmentMoveService {
     private readonly resolver: PetRequestResolver,
     private readonly audit: AuditService,
     private readonly realtime: RealtimeService,
+    private readonly consent: ConsentService,
   ) {}
 
   /**
@@ -268,7 +270,9 @@ export class SegmentMoveService {
         tx,
       );
       await tx.outboxEvent.create({ data: { organizationId: orgId, type: APPOINTMENT_CHANGED_EVENT, payload: { appointmentId } } });
-      const view = toStaffAppointmentView(await tx.appointment.findUniqueOrThrow({ where: { id: appointmentId }, include: APPOINTMENT_VIEW_INCLUDE }));
+      const full = await tx.appointment.findUniqueOrThrow({ where: { id: appointmentId }, include: APPOINTMENT_VIEW_INCLUDE });
+      const sms = full.customerId === null ? false : await this.consent.smsConsent(tx, orgId, full.customerId);
+      const view = toStaffAppointmentView(full, sms);
       return { view, visitId: visit.id, previousStaff: segment.staffUserId };
     });
 

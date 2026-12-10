@@ -1,9 +1,10 @@
 # Notifications (SMS)
 
-Code: `apps/api/src/notifications/` (later tasks). Contracts: `packages/contracts/src/customers.ts`,
-`booking.ts`, `account.ts`. Schema: `NotificationLog`, `Consent` in `apps/api/prisma/schema.prisma`.
+Code: `apps/api/src/notifications/`. Contracts: `packages/contracts/src/customers.ts`,
+`booking.ts`, `account.ts`. Schema: `NotificationLog`, `NotificationConsent` in `apps/api/prisma/schema.prisma`.
 
-Index: [Overview](#overview), [Configuration](#configuration), [Templates](#templates).
+Index: [Overview](#overview), [Consent](#consent), [Configuration](#configuration), [Providers](#providers),
+[Templates](#templates).
 
 ## Overview
 
@@ -15,13 +16,43 @@ customer's locale (English or Spanish), sent through a Twilio Messaging Service.
   `PROFILE` (`smsConsent` on `PATCH /me`), `RECEPTION` (`smsConsent` on staff customer create/patch),
   `INBOUND_STOP` / `INBOUND_START` (the owner texts STOP or START).
   Views: `CustomerView.smsConsent` (`/me`, staff customer views) and
-  `StaffAppointmentView.customerSmsConsent` (reception's "no messages" badge). Until the consent
-  service lands, both read `false` and the write fields are accepted but not yet stored.
+  `StaffAppointmentView.customerSmsConsent` (reception's "no messages" badge). See [Consent](#consent).
 - **Queue.** Events come from the transactional outbox. A dispatcher turns each event into
   `notification_log` rows; a sender sends due rows. `dedupe_key` is unique per organization, so
   one logical message is queued once even when an event is processed again. `vars` holds the
   template variables captured at queue time; `next_attempt_at` schedules the next try;
   `outbox_event_id` points at the source event.
+
+## Consent
+
+`apps/api/src/notifications/consent.service.ts` (`ConsentService`, exported by `NotificationsModule`).
+Consent rows (`notification_consent`) are append-only legal evidence: never updated or deleted, and
+they stay after `DELETE /me`.
+
+- **Current value:** the latest `SMS` row's `granted`, ordered by `changed_at desc, id desc`; `false`
+  when there is none. Other channels never count.
+- `smsConsent(db, orgId, customerId)`: one customer. `smsConsentMany(db, orgId, customerIds)`: one
+  query (`DISTINCT ON`) for lists; every id is in the map.
+- `setSms(tx, orgId, customerId, granted, source)`: locks the customer row `FOR UPDATE`, then
+  appends a row only when `granted` differs from the current value (so `false` without any row
+  writes nothing). Returns whether it wrote. Concurrent calls for one customer serialize on the
+  lock and the later one writes nothing. `changed_at` is set after the lock and strictly after the
+  latest row's, so the newest row always sorts last.
+- `captureSms(..., by)`: `setSms` plus, when it wrote, audit `customer.consent` (entity `customer`,
+  `after: { channel: "SMS", granted, source }`) with the request's actor and IP.
+
+Capture points (the field is optional everywhere; absent = no change):
+
+| Route | Source | Actor |
+|---|---|---|
+| `POST /appointments` (confirm) `smsConsent` | `BOOKING_FORM` | CUSTOMER, in the confirm transaction |
+| `PATCH /me` `smsConsent` | `PROFILE` | CUSTOMER |
+| `POST /staff/customers`, `PATCH /staff/customers/:id` `smsConsent` | `RECEPTION` | STAFF |
+
+`customer.create` / `customer.update` audit snapshots never carry `smsConsent`; consent changes are
+audited only as `customer.consent`. Views: staff customer search uses `smsConsentMany`; `/me`, staff
+customer get/create/patch and every `StaffAppointmentView` read the current value; `GET /me/export`
+derives `customer.smsConsent` from its own `consents` list, so the two always agree.
 
 ## Configuration
 

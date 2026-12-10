@@ -98,13 +98,14 @@ Steps, in this order:
    stays `HELD`). The visit gets `pet_id` and `pending_pet = null`.
 4. **Booking:** `customer_id` = token, `status` `BOOKED`, `hold_expires_at` null, `notes`. Audit
    `appointment.create` (`after`: `{ source: "ONLINE", status: "BOOKED", petVisitIds }`), plus `pet.create` for each
-   saved pet; outbox `appointment.booked` `{ appointmentId }`.
+   saved pet. With `smsConsent`, SMS consent is recorded with source `BOOKING_FORM` when it differs from the current
+   value (plus audit `customer.consent`); absent = no change. Then outbox `appointment.booked` `{ appointmentId }`.
 
 `AppointmentView` (`appointment-view.ts`): `id`, `status`, `source`, `bookingMode`, `startsAt` (`dropOffAt` in
 drop-off mode, else the earliest work segment start), `dropOffAt`, `estimatedReadyAt`, `notes`, `cancelledAt`, and
 `pets[]` in position order with `visitId`, `petId`, `petName`, `status`, `priceCentsQuoted`, `services[]`
 (`serviceId`, `priceCents`, `durationMin`) and `segments[]` in start order (`id`, `stage`, `employeeId`,
-`resourceId`, `startsAt`, `endsAt`). The staff view adds `customerId`, `createdByStaffId`, `cancelReason` and `customerSmsConsent` (see [Notifications](notifications.md#overview)).
+`resourceId`, `startsAt`, `endsAt`). The staff view adds `customerId`, `createdByStaffId`, `cancelReason` and `customerSmsConsent` (the customer's current SMS consent, see [Notifications](notifications.md#consent)).
 
 | Error | When |
 | --- | --- |

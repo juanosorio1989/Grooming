@@ -6,6 +6,7 @@ import { APPOINTMENT_VIEW_INCLUDE, appointmentStartsAt, toAppointmentView } from
 import { AppointmentsService } from "../booking/appointments.service.js";
 import { HoldReleaseService } from "../booking/hold-release.service.js";
 import { MEDIA_PURGE_EVENT } from "../media/media-purge.worker.js";
+import { latestSmsConsent } from "../notifications/consent.service.js";
 import { StorageService } from "../media/storage.service.js";
 import { PET_AUDIT_PII_KEYS, PetsService, withVaccines } from "../pets/pets.service.js";
 import { PrismaService } from "../prisma/prisma.service.js";
@@ -104,8 +105,8 @@ export class AccountService {
         email: customer.email,
         locale: customer.locale as Locale,
         emergencyPhone: customer.emergencyPhoneE164,
-        // Placeholder until the consent service reads the latest SMS consent.
-        smsConsent: false,
+        // From the `consents` list below (same ordering as `ConsentService`), so the two always agree.
+        smsConsent: latestSmsConsent(consents),
         createdAt: customer.createdAt.toISOString(),
       },
       identities: identities.map((i) => ({ provider: i.provider, email: i.email, linkedAt: i.createdAt.toISOString() })),

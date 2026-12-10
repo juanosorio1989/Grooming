@@ -1,6 +1,8 @@
 import { Module } from "@nestjs/common";
+import { AuditModule } from "../audit/audit.module.js";
 import { ENV, type Env } from "../config/env.js";
 import { MailModule } from "../mail/mail.module.js";
+import { ConsentService } from "./consent.service.js";
 import { ConsoleSmsProvider } from "./console-sms.provider.js";
 import { FakeSmsProvider } from "./fake-sms.provider.js";
 import { SMS_PROVIDER, type SmsProvider } from "./sms-provider.js";
@@ -18,10 +20,14 @@ function smsProviderFactory(env: Env): SmsProvider {
   }
 }
 
-/** Notification SMS (and the email channel through `MailModule`). Exports `SMS_PROVIDER`. */
+/**
+ * Notification SMS (and the email channel through `MailModule`). Exports `SMS_PROVIDER` and
+ * `ConsentService`. Imports only leaf modules (mail, audit), so the customers, booking and
+ * visits modules can import it without a cycle; keep it that way.
+ */
 @Module({
-  imports: [MailModule],
-  providers: [{ provide: SMS_PROVIDER, inject: [ENV], useFactory: smsProviderFactory }],
-  exports: [SMS_PROVIDER],
+  imports: [MailModule, AuditModule],
+  providers: [{ provide: SMS_PROVIDER, inject: [ENV], useFactory: smsProviderFactory }, ConsentService],
+  exports: [SMS_PROVIDER, ConsentService],
 })
 export class NotificationsModule {}

@@ -8,6 +8,7 @@ import { AvailabilityContextLoader } from "../availability/context-loader.js";
 import { resolveBookingMode } from "../availability/context-mapper.js";
 import { assertActiveCustomer } from "../customers/active-customer.js";
 import { LocationService } from "../location/location.service.js";
+import { ConsentService } from "../notifications/consent.service.js";
 import { PetsService, type PetActor } from "../pets/pets.service.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { TenancyService } from "../tenancy/tenancy.service.js";
@@ -92,6 +93,7 @@ export class AppointmentsService {
     private readonly loader: AvailabilityContextLoader,
     private readonly resolver: PetRequestResolver,
     private readonly planWriter: PlanWriter,
+    private readonly consent: ConsentService,
   ) {}
 
   /**
@@ -405,6 +407,10 @@ export class AppointmentsService {
         },
         tx,
       );
+      // 5. The booking form's SMS opt-in (the customer row is already locked above). Absent = no change.
+      if (body.smsConsent !== undefined) {
+        await this.consent.captureSms(tx, orgId, p.sub, body.smsConsent, "BOOKING_FORM", { actorType: "CUSTOMER", actorId: p.sub, ip });
+      }
       await tx.outboxEvent.create({ data: { organizationId: orgId, type: APPOINTMENT_BOOKED_EVENT, payload: { appointmentId: held.id } } });
 
       const row = await tx.appointment.findUniqueOrThrow({ where: { id: held.id }, include: APPOINTMENT_VIEW_INCLUDE });

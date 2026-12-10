@@ -9,6 +9,7 @@ import { AvailabilityContextLoader } from "../availability/context-loader.js";
 import { resolveBookingMode } from "../availability/context-mapper.js";
 import { assertActiveCustomer } from "../customers/active-customer.js";
 import { LocationService } from "../location/location.service.js";
+import { ConsentService } from "../notifications/consent.service.js";
 import { PetsService, type PetActor } from "../pets/pets.service.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { TenancyService } from "../tenancy/tenancy.service.js";
@@ -71,7 +72,15 @@ export class StaffAppointmentsService {
     private readonly pets: PetsService,
     private readonly audit: AuditService,
     private readonly appointments: AppointmentsService,
+    private readonly consent: ConsentService,
   ) {}
+
+  /** `toStaffAppointmentView` with the customer's current SMS consent read in `db`. */
+  private async view(db: Prisma.TransactionClient | PrismaService, orgId: string, id: string): Promise<StaffAppointmentView> {
+    const row = await db.appointment.findUniqueOrThrow({ where: { id }, include: APPOINTMENT_VIEW_INCLUDE });
+    const sms = row.customerId === null ? false : await this.consent.smsConsent(db, orgId, row.customerId);
+    return toStaffAppointmentView(row, sms);
+  }
 
   /** One appointment; an EMPLOYEE sees it only with a segment assigned to them (else 404). */
   async get(p: AccessClaims, id: string): Promise<StaffAppointmentView> {
@@ -80,7 +89,8 @@ export class StaffAppointmentsService {
       p.role === "EMPLOYEE" ? { ...staffWhere(orgId, id), segments: { some: { staffUserId: p.sub } } } : staffWhere(orgId, id);
     const row = await this.prisma.appointment.findFirst({ where, include: APPOINTMENT_VIEW_INCLUDE });
     if (!row) throw notFound();
-    return toStaffAppointmentView(row);
+    const sms = row.customerId === null ? false : await this.consent.smsConsent(this.prisma, orgId, row.customerId);
+    return toStaffAppointmentView(row, sms);
   }
 
   /**
@@ -212,7 +222,7 @@ export class StaffAppointmentsService {
           tx,
         );
       }
-      return toStaffAppointmentView(await tx.appointment.findUniqueOrThrow({ where: { id }, include: APPOINTMENT_VIEW_INCLUDE }));
+      return this.view(tx, orgId, id);
     });
   }
 
@@ -341,7 +351,7 @@ export class StaffAppointmentsService {
         tx,
       );
       await tx.outboxEvent.create({ data: { organizationId: orgId, type: APPOINTMENT_BOOKED_EVENT, payload: { appointmentId: appt.id } } });
-      return toStaffAppointmentView(await tx.appointment.findUniqueOrThrow({ where: { id: appt.id }, include: APPOINTMENT_VIEW_INCLUDE }));
+      return this.view(tx, orgId, appt.id);
     });
   }
 }
