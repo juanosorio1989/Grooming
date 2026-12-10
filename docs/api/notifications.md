@@ -141,6 +141,8 @@ its log rows are inserted with `createMany({ skipDuplicates: true })`, and it is
 `processed_at = now`. When the rule says skip, or the payload is malformed, or it names a row
 that does not exist in the event's organization, the event is marked processed and nothing is
 written. An error leaves the event unprocessed for the next run; other events go on.
+The run holds one connection for the advisory-lock transaction and opens a second one per
+event, so the Prisma connection pool needs at least 2 connections.
 
 Log rows: `status QUEUED`, `channel SMS` with `provider` = `SMS_PROVIDER` (or `EMAIL` with
 `provider` `email`), `locale` = `customer.locale` (always set), `template_key`, `vars` (no `link`:
@@ -167,6 +169,9 @@ Details:
   from the outbox) are relevant while the appointment is `BOOKED` and its start is in the future.
 - `startsAt` is `appointmentStartsAt` (drop-off time, or the first working segment); pet names
   follow the visits' `position`. `readyAt` is `null` in wait mode.
+- `visit.eta_changed` reads the visit's current `eta_notified_eta` at dispatch time, not a value
+  carried by the event. Two pending ETA events for one visit can therefore both carry the latest
+  ETA (rare: the producer debounces ETA notices).
 - `customer.identity_linked` has no appointment: `shop` and `timezone` come from the
   organization's default location (the oldest, as `LocationService.getDefault`).
 - Consent is not checked here: the sender checks it at send time, so a STOP between queueing and

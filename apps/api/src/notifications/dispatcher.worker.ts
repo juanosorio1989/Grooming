@@ -51,6 +51,8 @@ type Plan = { rows: Prisma.NotificationLogCreateManyInput[] } | { skip: string }
  * event table's rule (`isRelevant`) says skip, or the event is malformed or names a row that
  * does not exist in its organization, it is marked processed and nothing is written.
  * Consent is not checked here: the sender checks it at send time.
+ * Holds one connection for the advisory-lock transaction and a second one per event, so the
+ * Prisma pool needs at least 2 connections.
  */
 @Injectable()
 export class DispatcherWorker implements OnApplicationBootstrap, OnApplicationShutdown {
