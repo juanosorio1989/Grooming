@@ -5,6 +5,18 @@ import { PrismaService } from "../prisma/prisma.service.js";
 
 type Db = Prisma.TransactionClient | PrismaService;
 
+/** `applyStop` could not update every customer. The message has counts only (never a phone); `errors` holds the causes. */
+export class ApplyStopError extends AggregateError {
+  constructor(
+    errors: unknown[],
+    readonly changed: number,
+    readonly total: number,
+  ) {
+    super(errors, `applyStop: ${errors.length} of ${total} customer(s) failed (${changed} changed)`);
+    this.name = "ApplyStopError";
+  }
+}
+
 /** Who changed the consent, for the `customer.consent` audit row. */
 export interface ConsentActor {
   actorType: AuditEntry["actorType"];
@@ -80,9 +92,11 @@ export class ConsentService {
    * row is already `false` is left alone, so a repeated STOP writes nothing.
    *
    * Customers are resolved first, then each one is handled in its own transaction (customer row
-   * `FOR UPDATE`, as `setSms`), so one failure never rolls back another organization's opt-out
-   * and no transaction holds more than one customer lock. `changedAt` = `now`, or 1 ms after the
-   * latest row when that is later. Returns the number of customers changed.
+   * `FOR UPDATE`, as `setSms`), so no transaction holds more than one customer lock. A failing
+   * customer does not stop the others: every customer is tried, then an `ApplyStopError` (counts
+   * only, no phone) is thrown when any failed, so a webhook can still answer with an error.
+   * `changedAt` = `now`, or 1 ms after the latest row when that is later. Returns the number of
+   * customers changed.
    */
   async applyStop(phoneE164: string, now: Date): Promise<number> {
     const customers = await this.prisma.customer.findMany({
@@ -91,29 +105,42 @@ export class ConsentService {
       select: { id: true, organizationId: true },
     });
     let changed = 0;
+    const errors: unknown[] = [];
     for (const c of customers) {
-      const wrote = await this.prisma.$transaction(async (tx) => {
-        const { deleted, latest } = await this.lockCustomer(tx, c.organizationId, c.id);
-        if (deleted || latest?.granted === false) return false;
-        await this.appendSms(tx, c.organizationId, c.id, false, "INBOUND_STOP", latest, now);
-        await this.audit.record(
-          {
-            orgId: c.organizationId,
-            actorType: "SYSTEM",
-            actorId: null,
-            action: "customer.consent",
-            entity: "customer",
-            entityId: c.id,
-            after: { channel: "SMS", granted: false, source: "INBOUND_STOP" },
-            ip: null,
-          },
-          tx,
-        );
-        return true;
-      });
+      let wrote: boolean;
+      try {
+        wrote = await this.stopOne(c, now);
+      } catch (err) {
+        errors.push(err);
+        continue;
+      }
       if (wrote) changed += 1;
     }
+    if (errors.length > 0) throw new ApplyStopError(errors, changed, customers.length);
     return changed;
+  }
+
+  /** One customer's opt-out in its own transaction. Returns whether it wrote. */
+  private stopOne(c: { id: string; organizationId: string }, now: Date): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const { deleted, latest } = await this.lockCustomer(tx, c.organizationId, c.id);
+      if (deleted || latest?.granted === false) return false;
+      await this.appendSms(tx, c.organizationId, c.id, false, "INBOUND_STOP", latest, now);
+      await this.audit.record(
+        {
+          orgId: c.organizationId,
+          actorType: "SYSTEM",
+          actorId: null,
+          action: "customer.consent",
+          entity: "customer",
+          entityId: c.id,
+          after: { channel: "SMS", granted: false, source: "INBOUND_STOP" },
+          ip: null,
+        },
+        tx,
+      );
+      return true;
+    });
   }
 
   /** Locks the customer row `FOR UPDATE` and reads its latest SMS consent row. Throws when the customer is not in `orgId`. */

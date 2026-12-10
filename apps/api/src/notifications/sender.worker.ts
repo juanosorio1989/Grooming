@@ -91,7 +91,8 @@ type Outcome =
  * picks up to 20 due rows oldest first `FOR UPDATE SKIP LOCKED`, sets `next_attempt_at = now + 2 min`
  * and commits. Rows are then rechecked and sent with no row lock held, and each result is written
  * by id `WHERE status = 'QUEUED'`. Another run cannot take a claimed row before the claim expires,
- * and no row is started later than 90 s after the claim. While `SMS_NOTIFICATIONS_ENABLED` is
+ * and no send starts later than 90 s (wall clock) after the run began, checked again right before
+ * each provider or mailer call. While `SMS_NOTIFICATIONS_ENABLED` is
  * false, non-stale SMS rows are not claimed at all (untouched).
  *
  * Per row, in order: stale (created > 48 h ago) → SKIPPED; customer deleted → SKIPPED; SMS without
@@ -104,6 +105,8 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
   private readonly logger = new Logger(SenderWorker.name);
   private timer: NodeJS.Timeout | undefined;
   private running = false;
+  /** Real (wall) clock in ms for the claim window. A test seam: `runOnce(now)` only fixes the business time. */
+  wallClock: () => number = () => Date.now();
 
   constructor(
     @Inject(ENV) private readonly env: Env,
@@ -129,17 +132,18 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
   /** One batch. All zero when another instance holds the lock or nothing is due. */
   async runOnce(now: Date = new Date()): Promise<SendRunResult> {
     const result: SendRunResult = { sent: 0, skipped: 0, failed: 0 };
+    // Taken before the claim, so the window can only be shorter than the claim, never longer.
+    const deadline = this.wallClock() + SEND_WINDOW_MS;
     const rows = await this.claim(now);
-    const deadline = Date.now() + SEND_WINDOW_MS;
     for (const row of rows) {
-      if (Date.now() > deadline) {
+      if (this.wallClock() > deadline) {
         // The rest keep their claim and are retried once it expires (attempts unchanged).
         this.logger.warn("Notification send: claim window reached; the remaining rows are retried later");
         break;
       }
       let outcome: Outcome;
       try {
-        outcome = await this.process(row, now);
+        outcome = await this.process(row, now, deadline);
       } catch (err) {
         this.logger.error(`Notification ${row.id} (${row.template_key}): unexpected ${(err as Error).name}; retried after the claim`);
         outcome = { kind: "hold" };
@@ -200,7 +204,7 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
   }
 
   /** The rechecks, then the send. No row lock is held here. */
-  private async process(row: ClaimedRow, now: Date): Promise<Outcome> {
+  private async process(row: ClaimedRow, now: Date, deadline: number): Promise<Outcome> {
     if (row.created_at.getTime() < now.getTime() - STALE_MS) return { kind: "skipped", error: "stale" };
     if (row.channel === "SMS" && !this.env.SMS_NOTIFICATIONS_ENABLED) return { kind: "hold" }; // not claimed; defensive
     if (row.channel !== "SMS" && row.channel !== "EMAIL") return { kind: "failed", error: "unsupported_channel", retry: false };
@@ -229,7 +233,7 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
     }
 
     const locale: Locale = row.locale === "es" ? "es" : "en";
-    if (row.channel === "EMAIL") return this.sendEmail(row, key, locale, vars);
+    if (row.channel === "EMAIL") return this.sendEmail(row, key, locale, vars, deadline);
 
     if (!NO_LINK.has(key)) {
       const token = row.appointment_id === null ? null : await this.links.linkForOrg(orgId, row.appointment_id);
@@ -243,6 +247,8 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
       return { kind: "failed", error: "render_failed", retry: false };
     }
     const callback = this.env.API_PUBLIC_URL === undefined ? null : `${this.env.API_PUBLIC_URL}/v1/webhooks/twilio/status`;
+    // The rechecks may have been slow: never start a send after the window (the claim may expire).
+    if (this.pastWindow(row, deadline)) return { kind: "hold" };
     try {
       const res = await this.sms.send(customer.phoneE164, body, callback);
       return { kind: "sent", providerMessageId: res.providerMessageId };
@@ -262,11 +268,12 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
   }
 
   /** The Google-link notice email (`customer.identity_linked` is the only email template) to `vars.to`. */
-  private async sendEmail(row: ClaimedRow, key: SmsTemplateKey, locale: Locale, vars: TemplateVars): Promise<Outcome> {
+  private async sendEmail(row: ClaimedRow, key: SmsTemplateKey, locale: Locale, vars: TemplateVars, deadline: number): Promise<Outcome> {
     if (key !== "customer.identity_linked") return { kind: "failed", error: "unknown_template", retry: false };
     if (!vars.to || !vars.googleEmail || !vars.shop) return { kind: "failed", error: "render_failed", retry: false };
     const profileUrl = `${this.env.WEB_ORIGIN.replace(/\/$/, "")}/me/profile`;
     const mail = renderLinkNoticeEmail(locale, { shop: vars.shop, googleEmail: vars.googleEmail, profileUrl });
+    if (this.pastWindow(row, deadline)) return { kind: "hold" };
     try {
       await this.mailer.send({ to: vars.to, subject: mail.subject, text: mail.text });
     } catch (err) {
@@ -274,6 +281,13 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
       return { kind: "failed", error: "unavailable", retry: true };
     }
     return { kind: "sent", providerMessageId: null };
+  }
+
+  /** True (and logged) when the send window has passed: the row keeps its claim and is retried later. */
+  private pastWindow(row: ClaimedRow, deadline: number): boolean {
+    if (this.wallClock() <= deadline) return false;
+    this.logger.warn(`Notification ${row.id} (${row.template_key}): claim window reached before sending; retried later`);
+    return true;
   }
 
   /** `applyStop` for the phone; a failure is logged (no phone) and the next opted-out send tries again. */
@@ -334,7 +348,12 @@ export class SenderWorker implements OnApplicationBootstrap, OnApplicationShutdo
       }
     }
     const { count } = await this.prisma.notificationLog.updateMany({ where: { id: row.id, status: "QUEUED" }, data });
-    if (count === 0) {
+    if (count === 0 && o.kind === "sent") {
+      // The message went out but the row changed meanwhile (e.g. skipped by DELETE /me): keep its
+      // status, but record the provider id and time so the delivery status callback can match it.
+      await this.prisma.notificationLog.updateMany({ where: { id: row.id }, data: { providerMessageId: o.providerMessageId, sentAt: now } });
+      this.logger.warn(`Notification ${row.id} (${row.template_key}): sent, but the row was no longer QUEUED; status kept, provider id recorded`);
+    } else if (count === 0) {
       this.logger.warn(`Notification ${row.id} (${row.template_key}): no longer QUEUED; result ${data.status} not recorded`);
     } else if (data.status === "QUEUED") {
       this.logger.log(`Notification ${row.id} (${row.template_key}): attempt ${data.attempts ?? 0}/${MAX_ATTEMPTS} failed (${data.error ?? ""}); retry scheduled`);

@@ -35,7 +35,11 @@ export class SmsOptedOutError extends SmsProviderError {}
 /** The number cannot receive this SMS (Twilio 21211, 21614, 21408). Final: do not retry. */
 export class SmsInvalidRecipientError extends SmsProviderError {}
 
-/** The provider cannot take the message right now (401/403 credentials, 429, 5xx, network error, timeout). Retryable. */
+/**
+ * The provider cannot take the message right now (401/403 credentials, 429, 5xx, network error, timeout). Retryable.
+ * A timeout or network error after Twilio already accepted the message is retried too, so it can
+ * cause one duplicate SMS (ruling R12: a duplicate costs cents; a missed message is worse).
+ */
 export class SmsUnavailableError extends SmsProviderError {}
 
 /** The provider refused the request for another reason (any other 4xx). Final: do not retry. */

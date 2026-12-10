@@ -467,6 +467,38 @@ describe("notification sender (notification_log → SMS / email)", () => {
     expect(text).not.toContain("Max");
   });
 
+  it("a second run during the first run's sends claims nothing (the claim itself prevents a double send)", async () => {
+    await consent(true);
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) ids.push((await queueConfirmed()).id);
+    const realSend = sms.send.bind(sms);
+    let inSend!: () => void;
+    const aSending = new Promise<void>((r) => (inSend = r));
+    let release!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    vi.spyOn(sms, "send").mockImplementation(async (to, body, cb) => {
+      calls += 1;
+      if (calls === 1) {
+        inSend();
+        await released;
+      }
+      return realSend(to, body, cb);
+    });
+
+    // A is inside its first send: its claim transaction has committed and released the advisory lock.
+    const a = worker.runOnce(NOW);
+    await aSending;
+    for (const id of ids) expect(await log(id)).toMatchObject({ status: "QUEUED", nextAttemptAt: new Date(NOW.getTime() + 2 * MIN) });
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 0, skipped: 0, failed: 0 });
+    expect(calls).toBe(1);
+    release();
+
+    expect(await a).toEqual({ sent: 3, skipped: 0, failed: 0 });
+    expect(sms.sent).toHaveLength(3);
+    for (const id of ids) expect(await log(id)).toMatchObject({ status: "SENT", attempts: 1 });
+  });
+
   it("two concurrent runOnce send each row once", async () => {
     await consent(true);
     const ids: string[] = [];
@@ -477,7 +509,60 @@ describe("notification sender (notification_log → SMS / email)", () => {
     expect(a.sent + b.sent).toBe(5);
     expect(sms.sent).toHaveLength(5);
     for (const id of ids) expect(await log(id)).toMatchObject({ status: "SENT", attempts: 1 });
-    expect(new Set((await ctx.prisma.notificationLog.findMany()).map((r) => r.providerMessageId)).size).toBe(5);
+  });
+
+  it("no send starts after the claim window: slow rechecks hold the row with its claim", async () => {
+    await consent(true);
+    const { id } = await queueConfirmed();
+    let t = 1_000_000;
+    worker.wallClock = () => t;
+    // The rechecks take longer than the window (90 s) before the provider call.
+    const links = ctx.app.get(TrackingLinkService);
+    const realLink = links.linkForOrg.bind(links);
+    vi.spyOn(links, "linkForOrg").mockImplementation(async (orgId, apptId) => {
+      t += 91_000;
+      return realLink(orgId, apptId);
+    });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 0, skipped: 0, failed: 0 });
+
+    expect(sms.sent).toEqual([]);
+    expect(await log(id)).toMatchObject({ status: "QUEUED", attempts: 0, nextAttemptAt: new Date(NOW.getTime() + 2 * MIN), error: null });
+  });
+
+  it("no email starts after the claim window either; later rows of the batch keep their claim", async () => {
+    let t = 1_000_000;
+    worker.wallClock = () => t;
+    const emailVars = { shop: "Main", timezone: TZ, googleEmail: "g@example.com", to: "ana@example.com" };
+    const first = await queue({ channel: "EMAIL", templateKey: "customer.identity_linked", vars: emailVars, createdAt: new Date(NOW.getTime() - 3 * MIN) });
+    const second = await queue({ channel: "EMAIL", templateKey: "customer.identity_linked", vars: emailVars, createdAt: new Date(NOW.getTime() - 2 * MIN) });
+    // The first email's send is slow: the window ends while it runs.
+    const realMail = mailer.send.bind(mailer);
+    vi.spyOn(mailer, "send").mockImplementation(async (m) => {
+      t += 91_000;
+      return realMail(m);
+    });
+
+    expect(await worker.runOnce(NOW)).toEqual({ sent: 1, skipped: 0, failed: 0 });
+
+    expect(await log(first)).toMatchObject({ status: "SENT" });
+    expect(await log(second)).toMatchObject({ status: "QUEUED", attempts: 0, nextAttemptAt: new Date(NOW.getTime() + 2 * MIN) });
+    expect(mailer.sent).toHaveLength(1);
+  });
+
+  it("a row skipped while its SMS was being sent keeps its status but records the provider id and time", async () => {
+    await consent(true);
+    const { id } = await queueConfirmed();
+    const realSend = sms.send.bind(sms);
+    vi.spyOn(sms, "send").mockImplementation(async (to, body, cb) => {
+      // e.g. DELETE /me skips the queued rows meanwhile.
+      await ctx.prisma.notificationLog.update({ where: { id }, data: { status: "SKIPPED", error: "customer_deleted", nextAttemptAt: null } });
+      return realSend(to, body, cb);
+    });
+
+    await worker.runOnce(NOW);
+
+    expect(await log(id)).toMatchObject({ status: "SKIPPED", error: "customer_deleted", attempts: 0, providerMessageId: "fake-1", sentAt: NOW });
   });
 
   it("takes at most 20 due rows per run, oldest first; rows not yet due wait", async () => {

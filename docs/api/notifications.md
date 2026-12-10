@@ -100,7 +100,7 @@ Twilio errors are typed so the sender can decide whether to retry:
 | 401, 403 (bad or rotated credentials, code 20003), 429, 5xx, network error, timeout | `SmsUnavailableError` | yes |
 
 A network error or timeout after Twilio accepted the request is retried and can duplicate a
-message (Twilio Messages has no idempotency key); the sender keeps its retry cap small.
+message (Twilio Messages has no idempotency key); the sender accepts that (ruling R12, see [Sending](#sending)) and keeps its retry cap at 5 attempts.
 
 Error messages carry only the HTTP status and the Twilio code (for example
 `Twilio Messaging send failed: 400 (21610)`) or `network`/`timeout`. No provider logs or throws
@@ -192,10 +192,18 @@ picks up to 20 rows with `status = QUEUED` and `next_attempt_at <= now`, oldest 
 (`created_at, id`), `FOR UPDATE SKIP LOCKED`, sets `next_attempt_at = now + 2 min` and commits.
 The rechecks and the provider call then run with no row lock held, and each result is written by
 id `WHERE status = 'QUEUED'` (a row skipped meanwhile, for example by `DELETE /me`, keeps that
-status). Another run cannot take a claimed row before the 2 min claim ends, and no row is started
-more than 90 s after the claim, so two runs never send the same row. A crash mid-run leaves the
-row `QUEUED` and it is retried 2 min later: a crash after the provider accepted the message but
-before the result is written can send it twice.
+status). Another run cannot take a claimed row before the 2 min claim ends, and no send starts
+more than 90 s (wall clock) after the run began: the window is checked before each row and again
+right before each provider or mailer call (slow rechecks hold the row), so two runs never send the
+same row. A held row keeps its claim and `attempts` and is retried after the claim. A crash
+mid-run leaves the row `QUEUED` and it is retried 2 min later: a crash after the provider accepted
+the message but before the result is written can send it twice. When the message went out but the
+row is no longer `QUEUED` (for example `DELETE /me` skipped it meanwhile), its status is kept and
+only `provider_message_id` and `sent_at` are recorded, so the delivery status callback can match it.
+
+**Duplicates on timeout (ruling R12).** A Twilio timeout or network error is retryable
+(`SmsUnavailableError`). If Twilio had already accepted the message, the retry sends one
+duplicate: a duplicate costs cents, while a missed confirmation is worse.
 
 **Kill switch.** While `SMS_NOTIFICATIONS_ENABLED=false`, SMS rows are not claimed: they stay
 `QUEUED` with `attempts` and `next_attempt_at` unchanged and are not counted. Stale SMS rows are
@@ -217,7 +225,8 @@ Then the message is rendered and sent. SMS: `renderSms` with `vars.link =
 trackingUrl(WEB_ORIGIN, token)`, to `customer.phone_e164`, with status callback
 `${API_PUBLIC_URL}/v1/webhooks/twilio/status` when `API_PUBLIC_URL` is set (else none).
 EMAIL (only `customer.identity_linked`, no SMS consent needed): `renderLinkNoticeEmail` with
-`profileUrl = ${WEB_ORIGIN}/me/profile`, to `vars.to`, through the configured mailer.
+`profileUrl = ${WEB_ORIGIN}/me/profile`, to `vars.to`, through the configured mailer. The dev-only
+console mailer prints the recipient and the text to the log; production refuses `EMAIL_PROVIDER=console`.
 
 | Send result | Row |
 |---|---|
@@ -236,7 +245,9 @@ every non-deleted customer with that phone in every organization, appends `grant
 (actor `SYSTEM`) when the current consent is `true` or the customer has no SMS consent row (opt-out
 evidence). A customer whose latest row is already `false` is left alone. Customers are resolved
 first, then each one is handled in its own transaction (customer row `FOR UPDATE`, as `setSms`).
-Returns the number of customers changed.
+Returns the number of customers changed. A failing customer does not stop the others: after trying
+all of them it throws `ApplyStopError` (an `AggregateError` with `changed` and `total`; its message
+has counts only, never the phone), so the inbound webhook can still answer with an error.
 
 Logs name the row id, template key, status and error code only; never a phone number, an email
 address, a message body or `vars` (provider errors are logged by class name, never by message).

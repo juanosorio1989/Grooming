@@ -1,7 +1,7 @@
 import request from "supertest";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StaffAppointmentViewSchema } from "@grooming/contracts";
-import { ConsentService } from "../../../src/notifications/consent.service.js";
+import { ApplyStopError, ConsentService } from "../../../src/notifications/consent.service.js";
 import { createIntegrationApp, resetState } from "../app.js";
 import { FROM, seedBookableTuesday } from "../bookable-day.js";
 import { seedFixture, type Fixture } from "../helpers.js";
@@ -22,6 +22,7 @@ describe("SMS consent capture and views", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await ctx?.close();
   });
 
@@ -328,6 +329,33 @@ describe("SMS consent capture and views", () => {
     // Idempotent: a second STOP writes nothing.
     expect(await consent.applyStop(phone, now)).toBe(0);
     expect(await ctx.prisma.auditLog.count({ where: { action: "customer.consent" } })).toBe(3);
+  });
+
+  it("applyStop goes on after one customer fails, then throws an error without the phone", async () => {
+    const consent = ctx.app.get(ConsentService);
+    const phone = "+13055550100";
+    const other = await seedFixture(ctx.prisma, { slug: "other-salon" });
+    const third = await seedFixture(ctx.prisma, { slug: "third-salon" });
+    const ids = [f.customerId, other.customerId, third.customerId];
+    const realTx = ctx.prisma.$transaction.bind(ctx.prisma);
+    let n = 0;
+    // The first customer's transaction fails; the others must still be written.
+    vi.spyOn(ctx.prisma, "$transaction").mockImplementation(((...args: Parameters<typeof realTx>) => {
+      n += 1;
+      if (n === 1) return Promise.reject(new Error("deadlock detected"));
+      return realTx(...args);
+    }) as typeof realTx);
+
+    const err = await consent.applyStop(phone, new Date("2026-12-01T12:00:00.000Z")).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ApplyStopError);
+    expect(err).toMatchObject({ changed: 2, total: 3 });
+    expect((err as Error).message).toBe("applyStop: 1 of 3 customer(s) failed (2 changed)");
+    expect((err as Error).message).not.toContain("3055550100");
+    vi.restoreAllMocks();
+    const stopped = await ctx.prisma.notificationConsent.findMany({ where: { customerId: { in: ids }, source: "INBOUND_STOP" } });
+    expect(stopped).toHaveLength(2);
+    expect(await ctx.prisma.auditLog.count({ where: { action: "customer.consent" } })).toBe(2);
   });
 
   it("staff appointment view has customerSmsConsent", async () => {
