@@ -197,7 +197,8 @@ It reads `BOOKED` appointments of non-deleted customers whose start (`appointmen
 `(now, now + 24 h]` (pages of 200; the query matches a drop-off time or a segment start in that
 range, then the exact start is checked). No index is dedicated to segment start or
 `drop_off_at` alone; that is fine at MVP size and worth an index if the run gets slow.
-For each kind, `reminderDue` in `reminder-window.ts` decides (all times in ms; `localHour` = the hour of `now` in the location's timezone):
+For each kind, `reminderDue` in `reminder-window.ts` decides (all times in ms; `localHour` = the
+hour of `now` in the location's timezone):
 
 | Kind | Sent while | Only if the appointment was created before |
 |---|---|---|
@@ -330,14 +331,15 @@ in `configureApp`) so the params are exactly what Twilio signed; a repeated key 
 STOP is global per phone: the toll-free number is shared, so it applies in every organization.
 STOP writes an opt-out row (`INBOUND_STOP`) even for a customer with no consent row, as evidence
 (ruling R10). `applyStart` re-grants (`INBOUND_START`, audit `customer.consent`, actor `SYSTEM`)
-only customers whose latest SMS consent row is `INBOUND_STOP`; a consent turned off from the profile or by
-reception stays off, and a customer never stopped gets nothing. A customer with no consent row who
-texts STOP and then START ends opted in (`INBOUND_START`): START is an explicit opt-in to our
-number (ruling R15). It has the same per-customer transactions and error handling as `applyStop`
-(`ApplyStartError`). The answer is `200` `<Response/>` (`text/xml`): Twilio Advanced Opt-Out sends the STOP/START/HELP replies itself. If
-applying the change fails the answer is `500`; the log has the error class name only. Twilio does
-not retry it, but Twilio Advanced Opt-Out still blocks sends to that phone, and the sender treats
-error 21610 as a STOP (`applyStop`), so the opt-out is recorded on the next send.
+only customers whose latest SMS consent row is `INBOUND_STOP`; a consent turned off from the
+profile or by reception stays off, and a customer never stopped gets nothing. A customer with no
+consent row who texts STOP and then START ends opted in (`INBOUND_START`): START is an explicit
+opt-in to our number (ruling R15). It has the same per-customer transactions and error handling as
+`applyStop` (`ApplyStartError`). The answer is `200` `<Response/>` (`text/xml`): Twilio Advanced
+Opt-Out sends the STOP/START/HELP replies itself. If applying the change fails the answer is
+`500`; the log has the error class name only. Twilio does not retry it, but Twilio Advanced
+Opt-Out still blocks sends to that phone, and the sender treats error 21610 as a STOP
+(`applyStop`), so the opt-out is recorded on the next send.
 
 **`POST /v1/webhooks/twilio/status`** (set per message by the sender as the status callback). Finds
 the `notification_log` row by `provider_message_id` = `MessageSid`:

@@ -113,6 +113,7 @@ conclusions), because this branch sends paid messages and changes consent record
 - R16 separate webhook rate limits: inbound 120/min, status 600/min per IP.
 - R17 the sender scrubs `vars`/`customer_id` when it skips a row as `customer_deleted`.
 - R18 the dispatcher strips `googleEmail`/`notifyEmail` from `customer.identity_linked` payloads when it marks them processed.
+- R19 the legal sample messages (`docs/legal/sms.md`, `twilio-toll-free-verification.md`) match the real template copy (`templates.ts`).
 
 ## Global Constraints
 

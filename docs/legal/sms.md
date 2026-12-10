@@ -46,8 +46,8 @@ Messages are in English or Spanish, as you choose. Frequency varies with your ap
 - "Wagcast: Max booked at Happy Paws Grooming, Sat, Dec 12, 10:00 AM. Details:
   https://wagcast.com/t/… Reply STOP to opt out."
 - "Wagcast: Max is checked in at Happy Paws Grooming. Follow the visit: https://wagcast.com/t/…"
-- "Wagcast: Max está listo para recoger en Happy Paws Grooming. Mira el reporte:
-  https://wagcast.com/t/… Responde STOP para cancelar."
+- "Wagcast: ¡Max está listo para recoger en Happy Paws Grooming! Mira el reporte:
+  https://wagcast.com/t/…"
 
 
 ## Stop and help
