@@ -104,6 +104,8 @@ export class AccountService {
         email: customer.email,
         locale: customer.locale as Locale,
         emergencyPhone: customer.emergencyPhoneE164,
+        // Placeholder until the consent service reads the latest SMS consent.
+        smsConsent: false,
         createdAt: customer.createdAt.toISOString(),
       },
       identities: identities.map((i) => ({ provider: i.provider, email: i.email, linkedAt: i.createdAt.toISOString() })),

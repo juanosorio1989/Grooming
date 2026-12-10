@@ -80,8 +80,11 @@ export function toAppointmentView(row: AppointmentWithVisits): AppointmentView {
   };
 }
 
-/** The owner view plus the customer, the creating staff member and the cancel reason. */
+/**
+ * The owner view plus the customer, the creating staff member and the cancel reason.
+ * `customerSmsConsent` is a placeholder (false) until the consent service reads the real value.
+ */
 export function toStaffAppointmentView(row: AppointmentWithVisits): StaffAppointmentView {
   if (row.customerId === null) throw new Error(`toStaffAppointmentView: appointment ${row.id} has no customer`);
-  return { ...toAppointmentView(row), customerId: row.customerId, createdByStaffId: row.createdByStaffId, cancelReason: row.cancelReason };
+  return { ...toAppointmentView(row), customerId: row.customerId, createdByStaffId: row.createdByStaffId, cancelReason: row.cancelReason, customerSmsConsent: false };
 }

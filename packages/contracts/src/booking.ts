@@ -71,6 +71,8 @@ export const AppointmentCreateSchema = z
     holdId: IdSchema,
     notes: z.string().trim().max(500).optional(),
     usePets: z.record(z.string().regex(/^new-[1-4]$/), IdSchema).optional(),
+    /** The booking form's SMS opt-in checkbox (source `BOOKING_FORM`); omitted = unchanged. */
+    smsConsent: z.boolean().optional(),
   })
   .strict();
 export type AppointmentCreate = z.infer<typeof AppointmentCreateSchema>;
@@ -116,6 +118,8 @@ export const StaffAppointmentViewSchema = AppointmentViewSchema.extend({
   customerId: IdSchema,
   createdByStaffId: IdSchema.nullable(),
   cancelReason: z.string().nullable(),
+  /** The customer's current SMS consent (reception shows a "no messages" badge when false). */
+  customerSmsConsent: z.boolean(),
 });
 export type StaffAppointmentView = z.infer<typeof StaffAppointmentViewSchema>;
 

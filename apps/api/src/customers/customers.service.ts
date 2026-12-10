@@ -28,6 +28,8 @@ function toView(c: Customer): CustomerView {
     email: c.email,
     locale: c.locale as Locale,
     emergencyPhone: c.emergencyPhoneE164,
+    // Placeholder until the consent service reads the latest SMS consent.
+    smsConsent: false,
     createdAt: c.createdAt.toISOString(),
   };
 }

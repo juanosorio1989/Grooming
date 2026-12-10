@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { loadEnv } from "../src/config/env.js";
+import { EnvSchema, loadEnv } from "../src/config/env.js";
 import { testEnv } from "./support/test-env.js";
 
 const jwtKey = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
@@ -33,6 +33,12 @@ function errorOf(fn: () => unknown): string {
     return (err as Error).message;
   }
   throw new Error("expected loadEnv to throw");
+}
+
+/** Path and message of each schema issue (for checks on messages, which `loadEnv` keeps out of its error). */
+function EnvSchemaIssues(source: Record<string, string>): { path: string; message: string }[] {
+  const result = EnvSchema.safeParse(source);
+  return result.success ? [] : result.error.issues.map((i) => ({ path: i.path.join("."), message: i.message }));
 }
 
 describe("loadEnv", () => {
@@ -89,6 +95,9 @@ describe("loadEnv", () => {
       TWILIO_ACCOUNT_SID: "AC1",
       TWILIO_AUTH_TOKEN: "t",
       TWILIO_VERIFY_SERVICE_SID: "VA1",
+      SMS_PROVIDER: "twilio",
+      TWILIO_MESSAGING_SERVICE_SID: "MG1",
+      API_PUBLIC_URL: "https://api.example.com",
       EMAIL_PROVIDER: "resend",
       RESEND_API_KEY: "re_1",
       EMAIL_FROM: "Salon <hi@example.com>",
@@ -262,5 +271,84 @@ describe("loadEnv", () => {
     expect(Buffer.from(env.TRACKING_LINK_SECRET, "base64")).toHaveLength(32);
     expect(env.S3_ENDPOINT).toBe(process.env.S3_ENDPOINT || "http://localhost:9010");
     expect(env.S3_BUCKET).toBe(process.env.S3_BUCKET || "pet-media");
+  });
+
+  it("SMS defaults: console provider, notifications off, intervals 10000/10000/60000", () => {
+    const env = loadEnv(base);
+    expect(env.SMS_PROVIDER).toBe("console");
+    expect(env.SMS_NOTIFICATIONS_ENABLED).toBe(false);
+    expect(env.NOTIFY_DISPATCH_INTERVAL_MS).toBe(10000);
+    expect(env.NOTIFY_SEND_INTERVAL_MS).toBe(10000);
+    expect(env.REMINDER_WORKER_INTERVAL_MS).toBe(60000);
+  });
+
+  it("SMS_NOTIFICATIONS_ENABLED parses \"true\" and rejects other values by name", () => {
+    expect(loadEnv({ ...base, SMS_NOTIFICATIONS_ENABLED: "true" }).SMS_NOTIFICATIONS_ENABLED).toBe(true);
+    expect(loadEnv({ ...base, SMS_NOTIFICATIONS_ENABLED: "false" }).SMS_NOTIFICATIONS_ENABLED).toBe(false);
+    expect(errorOf(() => loadEnv({ ...base, SMS_NOTIFICATIONS_ENABLED: "yes" }))).toBe(
+      "Invalid environment: SMS_NOTIFICATIONS_ENABLED",
+    );
+  });
+
+  const smsTwilio: Record<string, string> = {
+    SMS_PROVIDER: "twilio",
+    TWILIO_ACCOUNT_SID: "AC1",
+    TWILIO_AUTH_TOKEN: "t",
+    TWILIO_MESSAGING_SERVICE_SID: "MG1",
+    API_PUBLIC_URL: "https://api.example.com",
+  };
+
+  it("SMS_PROVIDER=twilio with all keys passes", () => {
+    const env = loadEnv({ ...base, ...smsTwilio });
+    expect(env.SMS_PROVIDER).toBe("twilio");
+    expect(env.API_PUBLIC_URL).toBe("https://api.example.com");
+  });
+
+  it.each(["TWILIO_MESSAGING_SERVICE_SID", "API_PUBLIC_URL", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"])(
+    "SMS_PROVIDER=twilio without %s names it",
+    (key) => {
+      const env = { ...base, ...smsTwilio };
+      delete env[key];
+      expect(errorOf(() => loadEnv(env))).toBe(`Invalid environment: ${key}`);
+    },
+  );
+
+  it("API_PUBLIC_URL must be a URL without a trailing slash", () => {
+    expect(errorOf(() => loadEnv({ ...base, ...smsTwilio, API_PUBLIC_URL: "not a url" }))).toBe(
+      "Invalid environment: API_PUBLIC_URL",
+    );
+    expect(errorOf(() => loadEnv({ ...base, ...smsTwilio, API_PUBLIC_URL: "https://api.example.com/" }))).toBe(
+      "Invalid environment: API_PUBLIC_URL",
+    );
+  });
+
+  it("production with SMS_PROVIDER=console fails with production requires twilio", () => {
+    const result = EnvSchemaIssues({
+      ...base,
+      NODE_ENV: "production",
+      OTP_PROVIDER: "twilio",
+      TWILIO_ACCOUNT_SID: "AC1",
+      TWILIO_AUTH_TOKEN: "t",
+      TWILIO_VERIFY_SERVICE_SID: "VA1",
+      EMAIL_PROVIDER: "resend",
+      RESEND_API_KEY: "re_1",
+      EMAIL_FROM: "Salon <hi@example.com>",
+      SMS_PROVIDER: "console",
+    });
+    expect(result).toEqual([{ path: "SMS_PROVIDER", message: "production requires twilio" }]);
+  });
+
+  it("fake SMS outside test names SMS_PROVIDER; in test it passes", () => {
+    expect(errorOf(() => loadEnv({ ...base, SMS_PROVIDER: "fake" }))).toBe("Invalid environment: SMS_PROVIDER");
+    expect(loadEnv({ ...base, NODE_ENV: "test", SMS_PROVIDER: "fake" }).SMS_PROVIDER).toBe("fake");
+  });
+
+  it("testEnv uses the fake SMS provider and turns the notification workers off", () => {
+    const env = testEnv();
+    expect(env.SMS_PROVIDER).toBe("fake");
+    expect(env.SMS_NOTIFICATIONS_ENABLED).toBe(false);
+    expect(env.NOTIFY_DISPATCH_INTERVAL_MS).toBe(0);
+    expect(env.NOTIFY_SEND_INTERVAL_MS).toBe(0);
+    expect(env.REMINDER_WORKER_INTERVAL_MS).toBe(0);
   });
 });

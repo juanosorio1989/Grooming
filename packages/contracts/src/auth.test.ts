@@ -132,6 +132,7 @@ describe("MeViewSchema", () => {
     email: null,
     locale: "es",
     emergencyPhone: null,
+    smsConsent: false,
     createdAt: "2026-11-18T10:00:00Z",
   };
   it("accepts GOOGLE identities", () =>

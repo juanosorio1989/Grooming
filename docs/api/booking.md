@@ -77,7 +77,7 @@ not overlap, errors are logged with their stack and never thrown, and the timer 
 into a booking of the signed-in customer and answers 201 `AppointmentView`.
 
 ```json
-{ "holdId": "<hold id>", "notes": "optional, up to 500 chars", "usePets": { "new-1": "<saved pet id>" } }
+{ "holdId": "<hold id>", "notes": "optional, up to 500 chars", "usePets": { "new-1": "<saved pet id>" }, "smsConsent": true }
 ```
 
 Steps, in this order:
@@ -104,7 +104,7 @@ Steps, in this order:
 drop-off mode, else the earliest work segment start), `dropOffAt`, `estimatedReadyAt`, `notes`, `cancelledAt`, and
 `pets[]` in position order with `visitId`, `petId`, `petName`, `status`, `priceCentsQuoted`, `services[]`
 (`serviceId`, `priceCents`, `durationMin`) and `segments[]` in start order (`id`, `stage`, `employeeId`,
-`resourceId`, `startsAt`, `endsAt`). The staff view adds `customerId`, `createdByStaffId` and `cancelReason`.
+`resourceId`, `startsAt`, `endsAt`). The staff view adds `customerId`, `createdByStaffId`, `cancelReason` and `customerSmsConsent` (see [Notifications](notifications.md#overview)).
 
 | Error | When |
 | --- | --- |
@@ -191,7 +191,7 @@ segment assigned to them (else 404). Holds (live or released) are never visible:
 | `POST /staff/appointments/:id/status` | `{ action: "CANCEL" \| "NO_SHOW", reason? }` | 200 `StaffAppointmentView` |
 | `POST /staff/walk-in` | `{ customerId, pets, override? }` | 201 `StaffAppointmentView` |
 
-`StaffAppointmentView` is the owner view plus `customerId`, `createdByStaffId` and `cancelReason`.
+`StaffAppointmentView` is the owner view plus `customerId`, `createdByStaffId`, `cancelReason` and `customerSmsConsent`.
 
 **Book:** validated outside the transaction: the customer must exist in the organization and not be deleted (404)
 → `resolve(pets, customerId)` → the new-pet weight/size check (`assertNewPetSizes`, 400 `pets.<i>.sizeClass`) → slot

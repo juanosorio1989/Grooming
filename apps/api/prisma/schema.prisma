@@ -68,6 +68,7 @@ enum ConsentSource {
   PROFILE
   RECEPTION
   INBOUND_STOP
+  INBOUND_START
 
   @@map("consent_source")
 }
@@ -1189,6 +1190,14 @@ model NotificationLog {
   status            NotificationStatus
   error             String?
   attempts          Int                 @default(0)
+  /// One row per logical message per organization (e.g. event id + template key): retries never send twice.
+  dedupeKey         String              @map("dedupe_key")
+  /// Template variables captured when the row is queued.
+  vars              Json                @default("{}")
+  /// When the sender may (re)try this row; null = not scheduled.
+  nextAttemptAt     DateTime?           @map("next_attempt_at") @db.Timestamptz(3)
+  /// The outbox event that produced this row, if any.
+  outboxEventId     String?             @map("outbox_event_id") @db.Uuid
   sentAt            DateTime?           @map("sent_at") @db.Timestamptz(3)
   createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -1197,6 +1206,8 @@ model NotificationLog {
   appointment  Appointment? @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
   customer     Customer?    @relation(fields: [customerId], references: [id], onDelete: SetNull)
 
+  @@unique([organizationId, dedupeKey])
+  @@index([status, nextAttemptAt])
   @@index([providerMessageId])
   @@index([appointmentId])
   @@index([customerId])
