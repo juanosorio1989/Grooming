@@ -4,7 +4,7 @@ Code: `apps/api/src/notifications/`. Contracts: `packages/contracts/src/customer
 `booking.ts`, `account.ts`. Schema: `NotificationLog`, `NotificationConsent` in `apps/api/prisma/schema.prisma`.
 
 Index: [Overview](#overview), [Consent](#consent), [Configuration](#configuration), [Providers](#providers),
-[Templates](#templates).
+[Templates](#templates), [Events](#events).
 
 ## Overview
 
@@ -65,7 +65,7 @@ and the error names the key only.
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | unset | required when `SMS_PROVIDER=twilio` (shared with OTP) |
 | `TWILIO_MESSAGING_SERVICE_SID` | unset | required when `SMS_PROVIDER=twilio` |
 | `API_PUBLIC_URL` | unset | public API base URL, no trailing slash; Twilio webhook signatures are checked against it; required when `SMS_PROVIDER=twilio` |
-| `SMS_NOTIFICATIONS_ENABLED` | `false` | `true`/`false`; kill switch: `false` queues and sends nothing |
+| `SMS_NOTIFICATIONS_ENABLED` | `false` | `true`/`false`; kill switch: `false` sends no SMS (the dispatcher still queues; rows wait as `QUEUED`) |
 | `NOTIFY_DISPATCH_INTERVAL_MS` | `10000` | dispatcher interval; `0` = off |
 | `NOTIFY_SEND_INTERVAL_MS` | `10000` | sender interval; `0` = off |
 | `REMINDER_WORKER_INTERVAL_MS` | `60000` | reminder worker interval; `0` = off |
@@ -127,3 +127,50 @@ line (`Reply STOP to opt out.` / `Responde STOP para cancelar.`); no link shorte
 rendered SMS is at most 320 characters in both locales (worst case: four 12-character pet names,
 a 120-character link, a ready time). Spanish uses `la` instead of `las` for 1 o'clock times, and
 U+202F/U+00A0 from `Intl` output are normalized to plain spaces (they would force UCS-2).
+
+## Events
+
+`apps/api/src/notifications/dispatcher.worker.ts` (`DispatcherWorker`, in `NotificationsModule`)
+turns outbox events into `notification_log` rows. Every `NOTIFY_DISPATCH_INTERVAL_MS` (`0` = off;
+tests call `runOnce(now)`), one instance at a time (`pg_try_advisory_xact_lock(hashtext('notify-dispatch'))`),
+it reads up to 50 unprocessed events of the seven types below, oldest first. `media.purge` events
+belong to `MediaPurgeWorker` and are never touched.
+
+Each event is handled in its own transaction: the event row is locked `FOR UPDATE SKIP LOCKED`,
+its log rows are inserted with `createMany({ skipDuplicates: true })`, and it is marked
+`processed_at = now`. When the rule says skip, or the payload is malformed, or it names a row
+that does not exist in the event's organization, the event is marked processed and nothing is
+written. An error leaves the event unprocessed for the next run; other events go on.
+
+Log rows: `status QUEUED`, `channel SMS` with `provider` = `SMS_PROVIDER` (or `EMAIL` with
+`provider` `email`), `locale` = `customer.locale` (always set), `template_key`, `vars` (no `link`:
+the sender builds it with `TrackingLinkService.linkForOrg` and `trackingUrl`), `appointment_id`,
+`customer_id`, `outbox_event_id`, `next_attempt_at = now`, and
+`dedupe_key` = `outbox:<outboxId>:<channel>[:<visitId>]` (the visit id for visit events).
+Every row's `vars` also has `shop` (location name) and `timezone`.
+
+| Outbox type | Template | Enqueue when | Vars |
+|---|---|---|---|
+| `appointment.booked` | `appointment.confirmed` | appointment `BOOKED`, customer not deleted | petNames, startsAt, readyAt = `estimatedReadyAt` in drop-off mode |
+| `appointment.changed` | `appointment.changed` | appointment `BOOKED` (not `IN_SHOP`: the ETA notice covers in-shop moves) | same as above |
+| `appointment.cancelled` | `appointment.cancelled` | appointment `CANCELLED` and start still in the future | petNames, startsAt |
+| `visit.received` | `visit.received` | visit not `CANCELLED` | petName |
+| `visit.eta_changed` | `visit.eta_changed` | visit `RECEIVED`/`IN_PROGRESS` | petName, readyAt = `eta_notified_eta` |
+| `visit.ready` | `visit.ready` | visit `READY` | petName |
+| `customer.identity_linked` | `customer.identity_linked` | customer not deleted | googleEmail; SMS row + EMAIL row (`vars.to = notifyEmail`) when `notifyEmail` is non-null |
+
+Details:
+
+- The rule lives in one pure function, `isRelevant(key, state, now)` in
+  `apps/api/src/notifications/relevance.ts`; the sender calls it again at send time. A deleted
+  customer is never relevant, for every template. Reminders (queued by the reminder worker, not
+  from the outbox) are relevant while the appointment is `BOOKED` and its start is in the future.
+- `startsAt` is `appointmentStartsAt` (drop-off time, or the first working segment); pet names
+  follow the visits' `position`. `readyAt` is `null` in wait mode.
+- `customer.identity_linked` has no appointment: `shop` and `timezone` come from the
+  organization's default location (the oldest, as `LocationService.getDefault`).
+- Consent is not checked here: the sender checks it at send time, so a STOP between queueing and
+  sending applies.
+- Tracking links: `TrackingLinkService.linkForOrg(orgId, appointmentId)` returns the signed token
+  or `null` (unknown, other organization, no start time); `linkFor` is the request-scoped variant
+  that answers 404. `trackingUrl(webOrigin, token)` = `${webOrigin}/t/${token}`.

@@ -59,9 +59,18 @@ export class TrackingLinkService {
     return new Date(localDayBoundsUtc(addDays(day, VALID_DAYS_AFTER), timezone).end - 1);
   }
 
-  /** sign(id, expiryFor(...)) for an appointment of this org; Plan 06 calls it. Unknown, other org or no start time → 404. */
+  /** sign(id, expiryFor(...)) for an appointment of the request's org. Unknown, other org or no start time → 404. */
   async linkFor(appointmentId: string): Promise<string> {
-    const orgId = await this.tenancy.getOrgId();
+    const token = await this.linkForOrg(await this.tenancy.getOrgId(), appointmentId);
+    if (token === null) throw new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
+    return token;
+  }
+
+  /**
+   * sign(id, expiryFor(...)) for an appointment of `orgId` (workers have no request org).
+   * Unknown, other org or no start time → null.
+   */
+  async linkForOrg(orgId: string, appointmentId: string): Promise<string | null> {
     const appt = await this.prisma.appointment.findFirst({
       where: { id: appointmentId, organizationId: orgId },
       select: {
@@ -73,7 +82,7 @@ export class TrackingLinkService {
       },
     });
     const startsAt = appt ? appointmentStartsAt(appt, appt.segments) : null;
-    if (!appt || !startsAt) throw new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
+    if (!appt || !startsAt) return null;
     return this.sign(appt.id, this.expiryFor(startsAt, appt.location.timezone));
   }
 

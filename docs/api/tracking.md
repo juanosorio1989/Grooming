@@ -8,7 +8,13 @@ Index: [Signed links](#signed-links), [Trackable appointments](#trackable-appoin
 
 ## Signed links
 
-`TrackingLinkService` (exported by `TrackingModule`; Plan 06 calls `linkFor`).
+`TrackingLinkService` (exported by `TrackingModule`).
+
+- `linkFor(appointmentId)`: the signed token for an appointment of the request's organization;
+  unknown, other organization or no start time → 404. It calls `linkForOrg`.
+- `linkForOrg(orgId, appointmentId)`: the same for an explicit organization (workers have no
+  request), `null` instead of 404. The notification sender builds the message URL with
+  `trackingUrl(WEB_ORIGIN, token)` (`apps/api/src/notifications/tracking-url.ts`, `<origin>/t/<token>`).
 
 - Format: `v1.<appointmentId>.<expSec>.<sig>`, where `sig` =
   base64url(HMAC-SHA256(`TRACKING_LINK_SECRET`, `"v1.<appointmentId>.<expSec>"`)).

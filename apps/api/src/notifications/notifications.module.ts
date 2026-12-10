@@ -4,6 +4,7 @@ import { ENV, type Env } from "../config/env.js";
 import { MailModule } from "../mail/mail.module.js";
 import { ConsentService } from "./consent.service.js";
 import { ConsoleSmsProvider } from "./console-sms.provider.js";
+import { DispatcherWorker } from "./dispatcher.worker.js";
 import { FakeSmsProvider } from "./fake-sms.provider.js";
 import { SMS_PROVIDER, type SmsProvider } from "./sms-provider.js";
 import { TwilioSmsProvider } from "./twilio-sms.provider.js";
@@ -22,12 +23,13 @@ function smsProviderFactory(env: Env): SmsProvider {
 
 /**
  * Notification SMS (and the email channel through `MailModule`). Exports `SMS_PROVIDER` and
- * `ConsentService`. Imports only leaf modules (mail, audit), so the customers, booking and
- * visits modules can import it without a cycle; keep it that way.
+ * `ConsentService`; runs `DispatcherWorker` (outbox → notification_log). Imports only leaf
+ * modules (mail, audit), so the customers, booking and visits modules can import it without a
+ * cycle; keep it that way (the worker imports only event constants from those folders).
  */
 @Module({
   imports: [MailModule, AuditModule],
-  providers: [{ provide: SMS_PROVIDER, inject: [ENV], useFactory: smsProviderFactory }, ConsentService],
+  providers: [{ provide: SMS_PROVIDER, inject: [ENV], useFactory: smsProviderFactory }, ConsentService, DispatcherWorker],
   exports: [SMS_PROVIDER, ConsentService],
 })
 export class NotificationsModule {}
