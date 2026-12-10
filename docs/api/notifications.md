@@ -3,7 +3,7 @@
 Code: `apps/api/src/notifications/` (later tasks). Contracts: `packages/contracts/src/customers.ts`,
 `booking.ts`, `account.ts`. Schema: `NotificationLog`, `Consent` in `apps/api/prisma/schema.prisma`.
 
-Index: [Overview](#overview), [Configuration](#configuration).
+Index: [Overview](#overview), [Configuration](#configuration), [Templates](#templates).
 
 ## Overview
 
@@ -42,3 +42,24 @@ and the error names the key only.
 Production (`NODE_ENV=production`) requires `SMS_PROVIDER=twilio` (error: `production requires
 twilio`), like `OTP_PROVIDER`. Tests use `SMS_PROVIDER=fake` with every notification worker off
 (`apps/api/test/support/test-env.ts`). Twilio credentials live only in the gitignored `.env`.
+
+## Templates
+
+`apps/api/src/notifications/templates.ts` is the source of truth for all copy; this page does not
+repeat it. Two pure functions, no I/O:
+
+- `renderSms(key, locale, vars)` for the keys `appointment.confirmed`, `appointment.reminder_24h`,
+  `appointment.reminder_2h`, `appointment.changed`, `appointment.cancelled`, `visit.received`,
+  `visit.eta_changed`, `visit.ready`, `customer.identity_linked`. Locale is `en` or `es`.
+- `renderLinkNoticeEmail(locale, { shop, googleEmail, profileUrl })` returns `{ subject, text }`
+  for the Google-link notice email (`profileUrl` = `${WEB_ORIGIN}/me/profile`).
+
+Variables (`TemplateVars`): `shop`, `timezone` (IANA, used for date and time formatting),
+`petNames` (appointments, 1 to 4) or `petName` (visits), `startsAt`, `readyAt`, `link`,
+`googleEmail`. `startsAtEpoch` (reminders, for the send-time recheck) and `to` (email recipient)
+are stored in the log row's `vars` but never rendered. A missing required variable throws.
+
+Rules: every SMS starts with `Wagcast:` and names the shop; the confirmation ends with the opt-out
+line (`Reply STOP to opt out.` / `Responde STOP para cancelar.`); no link shorteners. Every
+rendered SMS is at most 320 characters in both locales (worst case: four 12-character pet names,
+a 120-character link, a ready time).
