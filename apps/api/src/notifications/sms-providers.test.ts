@@ -1,5 +1,5 @@
 import { Logger } from "@nestjs/common";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConsoleSmsProvider } from "./console-sms.provider.js";
 import { FakeSmsProvider } from "./fake-sms.provider.js";
 import { SmsOptedOutError, type SmsProvider } from "./sms-provider.js";
@@ -34,6 +34,10 @@ describe("FakeSmsProvider", () => {
 });
 
 describe("ConsoleSmsProvider", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("logs only the last two digits and the body length, never the number or the body", async () => {
     const log = vi.spyOn(Logger.prototype, "log").mockImplementation(() => undefined);
     const body = "Wagcast: Rex is ready for pickup.";
@@ -45,6 +49,5 @@ describe("ConsoleSmsProvider", () => {
     expect(line).toBe(`SMS to ***42: ${body.length} chars`);
     expect(line).not.toContain("3055550142");
     expect(line).not.toContain("Rex");
-    log.mockRestore();
   });
 });

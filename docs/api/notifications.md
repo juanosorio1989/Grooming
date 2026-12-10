@@ -66,7 +66,10 @@ Twilio errors are typed so the sender can decide whether to retry:
 | 4xx with code 21610 (recipient replied STOP) | `SmsOptedOutError` | no |
 | 4xx with code 21211, 21614 or 21408 | `SmsInvalidRecipientError` | no |
 | any other 4xx, or a 2xx without `sid` | `SmsRejectedError` | no |
-| 429, 5xx, network error, timeout | `SmsUnavailableError` | yes |
+| 401, 403 (bad or rotated credentials, code 20003), 429, 5xx, network error, timeout | `SmsUnavailableError` | yes |
+
+A network error or timeout after Twilio accepted the request is retried and can duplicate a
+message (Twilio Messages has no idempotency key); the sender keeps its retry cap small.
 
 Error messages carry only the HTTP status and the Twilio code (for example
 `Twilio Messaging send failed: 400 (21610)`) or `network`/`timeout`. No provider logs or throws

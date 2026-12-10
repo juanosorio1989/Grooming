@@ -23,7 +23,9 @@ const INVALID_RECIPIENT_CODES = new Set([21211, 21614, 21408]);
  * response text or the auth token. Every request is aborted after 10 s.
  *
  * 429, 5xx, network error, timeout → `SmsUnavailableError` (retryable).
- * Other 4xx: code 21610 → `SmsOptedOutError`; 21211, 21614, 21408 →
+ * 401 and 403 (bad or rotated credentials, code 20003) → `SmsUnavailableError`
+ * too, so a credential mistake backs off and retries instead of permanently
+ * failing every queued message. Other 4xx: code 21610 → `SmsOptedOutError`; 21211, 21614, 21408 →
  * `SmsInvalidRecipientError`; anything else → `SmsRejectedError`.
  * A 2xx without a `sid` → `SmsRejectedError` (not retried, because Twilio may
  * already have queued the message).
@@ -71,7 +73,9 @@ export class TwilioSmsProvider implements SmsProvider {
 
     const code = typeof json?.code === "number" && Number.isInteger(json.code) ? json.code : null;
     const message = code === null ? `${LABEL}: ${res.status}` : `${LABEL}: ${res.status} (${code})`;
-    if (res.status === 429 || res.status >= 500) throw new SmsUnavailableError(message);
+    if (res.status === 401 || res.status === 403 || res.status === 429 || res.status >= 500) {
+      throw new SmsUnavailableError(message);
+    }
     if (res.status >= 400 && res.status < 500) {
       if (code === OPTED_OUT_CODE) throw new SmsOptedOutError(message);
       if (code !== null && INVALID_RECIPIENT_CODES.has(code)) throw new SmsInvalidRecipientError(message);

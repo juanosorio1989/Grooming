@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { testEnv } from "../../test/support/test-env.js";
 import {
   SmsInvalidRecipientError,
@@ -42,6 +42,10 @@ async function sendError(fetchFn: FetchFn): Promise<Error> {
 }
 
 describe("TwilioSmsProvider", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("posts form fields and basic auth to the Messages URL", async () => {
     const timeout = vi.spyOn(AbortSignal, "timeout");
     const fetchFn = fakeFetch(201, { sid: "SM123" });
@@ -60,7 +64,6 @@ describe("TwilioSmsProvider", () => {
     expect(headers.get("content-type")).toBe("application/x-www-form-urlencoded");
     expect(timeout).toHaveBeenCalledWith(10_000);
     expect(init.signal).toBeInstanceOf(AbortSignal);
-    timeout.mockRestore();
   });
 
   it("omits StatusCallback when none is given", async () => {
@@ -101,7 +104,17 @@ describe("TwilioSmsProvider", () => {
     expect(err.message).toBe("Twilio Messaging send failed: 400 (21602)");
   });
 
-  it.each([401, 403, 404])("%i without a known code → SmsRejectedError", async (status) => {
+  it.each([
+    [401, 20003],
+    [403, 20003],
+    [401, null],
+  ])("%i (code %s, bad or rotated credentials) → SmsUnavailableError", async (status, code) => {
+    const err = await sendError(fakeFetch(status, code === null ? { message: "detail" } : { code, message: "detail" }));
+    expect(err).toBeInstanceOf(SmsUnavailableError);
+    expect(err.message).toBe(code === null ? `Twilio Messaging send failed: ${status}` : `Twilio Messaging send failed: ${status} (${code})`);
+  });
+
+  it.each([404, 422])("%i without a known code → SmsRejectedError", async (status) => {
     const err = await sendError(fakeFetch(status, { message: "detail" }));
     expect(err).toBeInstanceOf(SmsRejectedError);
     expect(err.message).toBe(`Twilio Messaging send failed: ${status}`);
