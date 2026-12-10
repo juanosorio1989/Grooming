@@ -1,6 +1,6 @@
 # Handoff
 
-Last update: 2026-12-10 · Plan 06 implemented on `feat/mvp-06-notifications`; final review next
+Last update: 2026-12-10 · Plan 06 merged to `main`; next is Plan 07
 
 ## Done
 
@@ -27,7 +27,10 @@ Last update: 2026-12-10 · Plan 06 implemented on `feat/mvp-06-notifications`; f
   tracking page, owner pet history, ETA recompute worker, kennel overstay worker; the seed adds three past visits
   with steps, observations, published reports and payments. Every task reviewed by reviewer-opus; two
   independent final reviews; one fix wave, approved by a scoped re-review (591/591 integration tests, no drift).
-- Plan 06 implemented on `feat/mvp-06-notifications`; final review next
+- Plan 06 merged to `main` (`docs/superpowers/plans/2026-11-18-mvp/06-notifications-sms.md`, API docs
+  `docs/api/notifications.md`): every task reviewed by reviewer-opus; two independent final reviews; one fix
+  wave (rulings R20–R25) approved by a scoped re-review (695/695 integration tests). Sending stays off
+  (`SMS_NOTIFICATIONS_ENABLED=false`) until Twilio approves the toll-free number.
   (`docs/superpowers/plans/2026-11-18-mvp/06-notifications-sms.md`, API docs `docs/api/notifications.md`): EN/ES
   templates, SMS providers (console, Twilio Messaging, fake), consent capture and views, outbox dispatcher,
   sender with rechecks and retries, reminders by DB polling, Twilio inbound (STOP/START) and status webhooks,
@@ -35,7 +38,7 @@ Last update: 2026-12-10 · Plan 06 implemented on `feat/mvp-06-notifications`; f
 
 ## Next
 
-- Plan 06 final review and merge, then 07 → 08 → 09. SDD ledgers (rulings, deferred minors) are in
+- Plan 07, then 08 → 09. SDD ledgers (rulings, deferred minors) are in
   `.superpowers/sdd/<plan>/progress.md` (git-ignored).
 - Integration tests: `pnpm --filter @grooming/api test:int -- <name>` ignores the filter (full run ~7 min).
   Targeted: `cd apps/api && pnpm exec dotenv -e ../../.env -- vitest run --config vitest.int.config.mts <name>`.
