@@ -14,7 +14,8 @@ Index: [Signed links](#signed-links), [Trackable appointments](#trackable-appoin
   unknown, other organization or no start time → 404. It calls `linkForOrg`.
 - `linkForOrg(orgId, appointmentId)`: the same for an explicit organization (workers have no
   request), `null` instead of 404. The notification sender builds the message URL with
-  `trackingUrl(WEB_ORIGIN, token)` (`apps/api/src/notifications/tracking-url.ts`, `<origin>/t/<token>`; one trailing `/` on the origin is dropped).
+  `trackingUrl(WEB_ORIGIN, token)` (`apps/api/src/notifications/tracking-url.ts`, `<origin>/t/<token>`;
+  one trailing `/` on the origin is dropped).
 
 - Format: `v1.<appointmentId>.<expSec>.<sig>`, where `sig` =
   base64url(HMAC-SHA256(`TRACKING_LINK_SECRET`, `"v1.<appointmentId>.<expSec>"`)).

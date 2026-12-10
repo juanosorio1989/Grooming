@@ -56,7 +56,7 @@ Answers to paste into Twilio Console → Messaging → Regulatory Compliance →
 
 **Sample messages** (one per field):
 
-1. `Wagcast: Max is booked at Happy Paws Grooming, Sat Dec 12, 10:00 AM. Manage your booking: https://wagcast.com/t/AbC123 Reply STOP to opt out.`
+1. `Wagcast: Max booked at Happy Paws Grooming, Sat, Dec 12, 10:00 AM. Details: https://wagcast.com/t/AbC123 Reply STOP to opt out.`
 2. `Wagcast: Max is checked in at Happy Paws Grooming. Follow the visit: https://wagcast.com/t/AbC123`
 3. `Wagcast: Max está listo para recoger en Happy Paws Grooming. Mira el reporte: https://wagcast.com/t/AbC123 Responde STOP para cancelar.`
 

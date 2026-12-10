@@ -52,6 +52,8 @@ Last update: 2026-12-10 · Plan 06 implemented on `feat/mvp-06-notifications`; f
   Owner decision 2026-12-06: submit now under the owner's legal name, "doing business as Wagcast" (option A).
   **To do before the first shop signs:** file a Certificate of Assumed Name ("Wagcast") with the county clerk,
   then update the Twilio business name. An LLC later would replace it (and bring an EIN).
+- **Twilio form sample (owner):** if the toll-free verification form was already submitted, its sample message
+  still says "Manage your booking"; update it in the Twilio console to match the file.
 - **Twilio steps for Plan 06 (owner):** buy the toll-free number and submit the verification
   (`docs/legal/twilio-toll-free-verification.md`); create a Messaging Service and put its SID in
   `TWILIO_MESSAGING_SERVICE_SID`; set `API_PUBLIC_URL`; set the inbound webhook URL

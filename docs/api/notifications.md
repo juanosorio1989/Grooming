@@ -141,11 +141,12 @@ belong to `MediaPurgeWorker` and are never touched.
 Each event is handled in its own transaction: the event row is locked `FOR UPDATE SKIP LOCKED`,
 its log rows are inserted with `createMany({ skipDuplicates: true })`, and it is marked
 `processed_at = now`. In that same update a `customer.identity_linked` payload loses `googleEmail`
-and `notifyEmail` (`googleEmail` and `notifyEmail` are removed; ruling R18), whether or not a row was enqueued, so
-those addresses live in the outbox only until dispatch. When the rule says skip, or the payload is
+and `notifyEmail` (other keys stay; ruling R18), whether or not a row was enqueued, so those
+addresses live in the outbox only until dispatch. When the rule says skip, or the payload is
 malformed, or it names a row that does not exist in the event's organization, the event is marked
-processed and nothing is written. An error leaves the event unprocessed for the next run; other events go on.
-The run holds one connection for the advisory-lock transaction and opens a second one for each event in turn, so the Prisma connection pool needs at least 2 connections.
+processed and nothing is written. An error leaves the event unprocessed for the next run; other
+events go on. The run holds one connection for the advisory-lock transaction and opens a second one
+for each event in turn, so the Prisma connection pool needs at least 2 connections.
 
 Log rows: `status QUEUED`, `channel SMS` with `provider` = `SMS_PROVIDER` (or `EMAIL` with
 `provider` `email`), `locale` = `customer.locale` (always set), `template_key`, `vars` (no `link`:
@@ -196,8 +197,7 @@ It reads `BOOKED` appointments of non-deleted customers whose start (`appointmen
 `(now, now + 24 h]` (pages of 200; the query matches a drop-off time or a segment start in that
 range, then the exact start is checked). No index is dedicated to segment start or
 `drop_off_at` alone; that is fine at MVP size and worth an index if the run gets slow.
-For each kind, `reminderDue` in `reminder-window.ts`
-decides (all times in ms; `localHour` = the hour of `now` in the location's timezone):
+For each kind, `reminderDue` in `reminder-window.ts` decides (all times in ms; `localHour` = the hour of `now` in the location's timezone):
 
 | Kind | Sent while | Only if the appointment was created before |
 |---|---|---|
@@ -329,12 +329,12 @@ in `configureApp`) so the params are exactly what Twilio signed; a repeated key 
 
 STOP is global per phone: the toll-free number is shared, so it applies in every organization.
 STOP writes an opt-out row (`INBOUND_STOP`) even for a customer with no consent row, as evidence
-(ruling R10). `applyStart` re-grants (`INBOUND_START`, audit `customer.consent`, actor `SYSTEM`) only customers
-whose latest SMS consent row is `INBOUND_STOP`; a consent turned off from the profile or by
+(ruling R10). `applyStart` re-grants (`INBOUND_START`, audit `customer.consent`, actor `SYSTEM`)
+only customers whose latest SMS consent row is `INBOUND_STOP`; a consent turned off from the profile or by
 reception stays off, and a customer never stopped gets nothing. A customer with no consent row who
 texts STOP and then START ends opted in (`INBOUND_START`): START is an explicit opt-in to our
-number (ruling R15). It has the same per-customer transactions and error handling as `applyStop` (`ApplyStartError`). The answer is `200`
-`<Response/>` (`text/xml`): Twilio Advanced Opt-Out sends the STOP/START/HELP replies itself. If
+number (ruling R15). It has the same per-customer transactions and error handling as `applyStop`
+(`ApplyStartError`). The answer is `200` `<Response/>` (`text/xml`): Twilio Advanced Opt-Out sends the STOP/START/HELP replies itself. If
 applying the change fails the answer is `500`; the log has the error class name only. Twilio does
 not retry it, but Twilio Advanced Opt-Out still blocks sends to that phone, and the sender treats
 error 21610 as a STOP (`applyStop`), so the opt-out is recorded on the next send.
