@@ -8,8 +8,11 @@ import { RateLimitService } from "../rate-limit/rate-limit.service.js";
 import { ConsentService } from "./consent.service.js";
 import { verifyTwilioSignature } from "./twilio-signature.js";
 
-/** Per IP, shared by both routes. */
-const TWILIO_PER_IP: [limit: number, windowSec: number] = [120, 60];
+/**
+ * Per IP and per route (ruling R16): separate buckets, so a burst of status callbacks can never
+ * turn an inbound STOP into a 429. Runs before the signature check, so `TRUST_PROXY` must be right.
+ */
+const TWILIO_PER_IP: Record<"inbound" | "status", [limit: number, windowSec: number]> = { inbound: [120, 60], status: [600, 60] };
 
 const OPT_OUT = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "ALTO", "PARAR", "CANCELAR"]);
 const OPT_IN = new Set(["START", "UNSTOP", "YES"]);
@@ -30,7 +33,8 @@ export function inboundKeyword(params: Record<string, string>): Keyword {
  * Public Twilio webhooks. Every request is checked against `X-Twilio-Signature` for
  * `${API_PUBLIC_URL}/v1/webhooks/twilio/<route>` with `TWILIO_AUTH_TOKEN`; a missing or bad
  * signature, or a server without both settings, gets 403 and nothing changes. Rate limited per
- * IP (120/min, key `twilio:ip`). Logs never carry `From`, `To`, `Body`, the signature, or
+ * IP and route (inbound 120/min, key `twilio:ip:inbound:<hash>`; status 600/min, key
+ * `twilio:ip:status:<hash>`). Logs never carry `From`, `To`, `Body`, the signature, or
  * error causes (they can hold the phone).
  */
 @ApiExcludeController()
@@ -107,7 +111,7 @@ export class TwilioWebhooksController {
    * `configureApp`). A repeated key (an array value) cannot be verified and is refused.
    */
   private async verified(req: Request, route: "inbound" | "status"): Promise<Record<string, string>> {
-    await this.rateLimit.enforce(`twilio:ip:${this.rateLimit.hashKeyPart(req.ip ?? "unknown")}`, ...TWILIO_PER_IP);
+    await this.rateLimit.enforce(`twilio:ip:${route}:${this.rateLimit.hashKeyPart(req.ip ?? "unknown")}`, ...TWILIO_PER_IP[route]);
     const base = this.env.API_PUBLIC_URL;
     const token = this.env.TWILIO_AUTH_TOKEN;
     const body: unknown = req.body ?? {};

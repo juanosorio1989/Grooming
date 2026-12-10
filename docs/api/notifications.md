@@ -292,8 +292,12 @@ address, a message body or `vars` (provider errors are logged by class name, nev
 
 `apps/api/src/notifications/twilio-webhooks.controller.ts`, signature in `twilio-signature.ts`.
 Both routes are `@Public()` (no auth guard), excluded from OpenAPI, take
-`application/x-www-form-urlencoded`, and are rate limited per IP: 120 per minute, key
-`twilio:ip:<hash(ip)>` (shared by both routes; `429` past it).
+`application/x-www-form-urlencoded`, and are rate limited per IP in separate buckets (ruling R16),
+so a burst of status callbacks can never turn an inbound STOP into a `429`: inbound 120 per minute,
+key `twilio:ip:inbound:<hash(ip)>`; status 600 per minute, key `twilio:ip:status:<hash(ip)>`. The
+limit runs before the signature check, so production behind a proxy must set `TRUST_PROXY`
+correctly; otherwise every request shares the proxy's IP (or a client can spoof
+`X-Forwarded-For`).
 
 **Signature.** `X-Twilio-Signature` must equal base64 HMAC-SHA1 (key `TWILIO_AUTH_TOKEN`) of
 `${API_PUBLIC_URL}/v1/webhooks/twilio/<route>` followed by every POST param's key and value, keys
@@ -312,12 +316,17 @@ in `configureApp`) so the params are exactly what Twilio signed; a repeated key 
 | anything else (`HELP` included) | nothing |
 
 STOP is global per phone: the toll-free number is shared, so it applies in every organization.
-`applyStart` re-grants (`INBOUND_START`, audit `customer.consent`, actor `SYSTEM`) only customers
+STOP writes an opt-out row (`INBOUND_STOP`) even for a customer with no consent row, as evidence
+(ruling R10). `applyStart` re-grants (`INBOUND_START`, audit `customer.consent`, actor `SYSTEM`) only customers
 whose latest SMS consent row is `INBOUND_STOP`; a consent turned off from the profile or by
-reception stays off, and a customer never stopped gets nothing. It has the same per-customer
+reception stays off, and a customer never stopped gets nothing. A customer with no consent row who
+texts STOP and then START ends opted in (`INBOUND_START`): START is an explicit opt-in to our
+number (ruling R15). It has the same per-customer
 transactions and error handling as `applyStop` (`ApplyStartError`). The answer is `200`
 `<Response/>` (`text/xml`): Twilio Advanced Opt-Out sends the STOP/START/HELP replies itself. If
-applying the change fails the answer is `500`; the log has the error class name only.
+applying the change fails the answer is `500`; the log has the error class name only. Twilio does
+not retry it, but Twilio Advanced Opt-Out still blocks sends to that phone, and the sender treats
+error 21610 as a STOP (`applyStop`), so the opt-out is recorded on the next send.
 
 **`POST /v1/webhooks/twilio/status`** (set per message by the sender as the status callback). Finds
 the `notification_log` row by `provider_message_id` = `MessageSid`:
@@ -329,7 +338,9 @@ the `notification_log` row by `provider_message_id` = `MessageSid`:
 | anything else | ignored |
 
 `DELIVERED` never moves back; `QUEUED` rows (owned by the sender) and `SKIPPED` rows keep their
-status. An unknown sid answers `204` and changes nothing. Always `204`.
+status. An unknown sid answers `204` and changes nothing. A verified request answers `204` (or
+`500` if the update fails). A status callback that arrives before the sender stored
+`provider_message_id` finds no row and is dropped: the row stays `SENT` (rare, harmless).
 
 Logs never carry `From`, `To`, `Body`, the signature or error causes (they can hold the phone).
 

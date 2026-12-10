@@ -189,12 +189,23 @@ describe("Twilio webhooks", () => {
     expect(logged).not.toContain("boom");
   });
 
-  it("rate limits each IP to 120 requests per minute", async () => {
+  it("rate limits inbound to 120 per minute per IP, in its own bucket", async () => {
     const params = { From: PHONE, Body: "HELP" };
     for (let i = 0; i < 120; i++) expect((await post(INBOUND, params, null, "203.0.113.60")).status).toBe(403);
     expect((await post(INBOUND, params, undefined, "203.0.113.60")).status).toBe(429);
-    expect((await post(STATUS, { MessageSid: "SMx", MessageStatus: "sent" }, undefined, "203.0.113.60")).status).toBe(429);
+    // The status bucket is separate: still open for the same IP.
+    expect((await post(STATUS, { MessageSid: "SMx", MessageStatus: "sent" }, undefined, "203.0.113.60")).status).toBe(204);
     expectTwiml(await post(INBOUND, params, undefined, "203.0.113.61"));
+    expect(await ctx.redis.keys("rl:twilio:ip:inbound:*")).toHaveLength(2);
+  });
+
+  it("rate limits status to 600 per minute per IP; a status burst never blocks an inbound STOP", async () => {
+    await grant(f.orgId, f.customerId, true);
+    const sent = { MessageSid: "SMx", MessageStatus: "sent" };
+    for (let i = 0; i < 600; i++) expect((await post(STATUS, sent, undefined, "203.0.113.70")).status).toBe(204);
+    expect((await post(STATUS, sent, undefined, "203.0.113.70")).status).toBe(429);
+    expectTwiml(await post(INBOUND, { From: PHONE, Body: "STOP" }, undefined, "203.0.113.70"));
+    expect(await consentOf(f.orgId, f.customerId)).toBe(false);
   });
 
   function logRow(status: "QUEUED" | "SENT" | "DELIVERED" | "FAILED" | "SKIPPED", providerMessageId: string | null, dedupeKey = `test:${providerMessageId}`) {
