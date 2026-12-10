@@ -13,6 +13,8 @@ export const CustomerViewSchema = z.object({
   email: z.string().nullable(),
   locale: LocaleSchema,
   emergencyPhone: PhoneE164Schema.nullable(),
+  /** Current SMS consent for notifications (latest `SMS` consent row; false when none). */
+  smsConsent: z.boolean(),
   createdAt: IsoInstantSchema,
 });
 export type CustomerView = z.infer<typeof CustomerViewSchema>;
@@ -41,6 +43,8 @@ export const CustomerCreateSchema = z
     locale: LocaleSchema,
     email: EmailSchema.optional(),
     emergencyPhone: PhoneE164Schema.optional(),
+    /** Grants SMS consent (source `RECEPTION`) when true; omitted = no consent recorded. */
+    smsConsent: z.boolean().optional(),
   })
   .strict();
 export type CustomerCreate = z.infer<typeof CustomerCreateSchema>;
@@ -53,6 +57,8 @@ export const CustomerPatchSchema = z
     emergencyPhone: PhoneE164Schema.nullable().optional(),
     /** Empty string or null clears the notes. */
     privateNotes: z.string().max(4000).nullable().optional(),
+    /** Grants (true) or withdraws (false) SMS consent; omitted = unchanged. */
+    smsConsent: z.boolean().optional(),
   })
   .strict();
 export type CustomerPatch = z.infer<typeof CustomerPatchSchema>;

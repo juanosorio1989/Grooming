@@ -80,8 +80,11 @@ export function toAppointmentView(row: AppointmentWithVisits): AppointmentView {
   };
 }
 
-/** The owner view plus the customer, the creating staff member and the cancel reason. */
-export function toStaffAppointmentView(row: AppointmentWithVisits): StaffAppointmentView {
+/**
+ * The owner view plus the customer, the creating staff member, the cancel reason and the
+ * customer's current SMS consent (callers read it with `ConsentService`; lists use `smsConsentMany`).
+ */
+export function toStaffAppointmentView(row: AppointmentWithVisits, customerSmsConsent: boolean): StaffAppointmentView {
   if (row.customerId === null) throw new Error(`toStaffAppointmentView: appointment ${row.id} has no customer`);
-  return { ...toAppointmentView(row), customerId: row.customerId, createdByStaffId: row.createdByStaffId, cancelReason: row.cancelReason };
+  return { ...toAppointmentView(row), customerId: row.customerId, createdByStaffId: row.createdByStaffId, cancelReason: row.cancelReason, customerSmsConsent };
 }

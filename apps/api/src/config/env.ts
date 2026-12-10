@@ -86,7 +86,7 @@ const key32B64 = z
 /** Worker interval in ms: 0 = off; max = the setInterval limit (above it Node fires every 1 ms). */
 const intervalMs = (fallback: number) => z.coerce.number().int().min(0).max(2_147_483_647).default(fallback);
 
-const EnvSchema = z
+export const EnvSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
     PORT: z.coerce.number().int().default(3001),
@@ -104,6 +104,24 @@ const EnvSchema = z
     TWILIO_ACCOUNT_SID: z.string().optional(),
     TWILIO_AUTH_TOKEN: z.string().optional(),
     TWILIO_VERIFY_SERVICE_SID: z.string().optional(),
+    /** Transactional SMS: console (logs) | twilio (required in production) | fake (tests only). */
+    SMS_PROVIDER: z.enum(["twilio", "console", "fake"]).default("console"),
+    /** Twilio Messaging Service that sends notification SMS. Required when SMS_PROVIDER=twilio. */
+    TWILIO_MESSAGING_SERVICE_SID: z.string().optional(),
+    /** Public API base URL, no trailing slash: Twilio webhook signatures are checked against it. */
+    API_PUBLIC_URL: z
+      .string()
+      .url()
+      .refine((v) => !v.endsWith("/"), "must not end with a slash")
+      .optional(),
+    /** Kill switch for notification SMS: false = none is sent; due SMS rows are dropped as SKIPPED `disabled` (no backlog later). */
+    SMS_NOTIFICATIONS_ENABLED: bool.default("false"),
+    /** Turn outbox events into notification rows every N ms; 0 = off. */
+    NOTIFY_DISPATCH_INTERVAL_MS: intervalMs(10000),
+    /** Send queued notification SMS every N ms; 0 = off. */
+    NOTIFY_SEND_INTERVAL_MS: intervalMs(10000),
+    /** Queue appointment reminders every N ms; 0 = off. */
+    REMINDER_WORKER_INTERVAL_MS: intervalMs(60000),
     EMAIL_PROVIDER: z.enum(["console", "resend"]).default("console"),
     RESEND_API_KEY: z.string().optional(),
     EMAIL_FROM: z.string().optional(),
@@ -149,9 +167,15 @@ const EnvSchema = z
     if (e.OTP_PROVIDER === "fake" && e.NODE_ENV !== "test") {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OTP_PROVIDER"], message: "fake is only allowed in test" });
     }
+    if (e.SMS_PROVIDER === "fake" && e.NODE_ENV !== "test") {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["SMS_PROVIDER"], message: "fake is only allowed in test" });
+    }
     if (e.NODE_ENV === "production") {
       if (e.OTP_PROVIDER !== "twilio") {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["OTP_PROVIDER"], message: "production requires twilio" });
+      }
+      if (e.SMS_PROVIDER !== "twilio") {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["SMS_PROVIDER"], message: "production requires twilio" });
       }
       if (e.EMAIL_PROVIDER !== "resend") {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["EMAIL_PROVIDER"], message: "production requires resend" });
@@ -161,6 +185,12 @@ const EnvSchema = z
       require("TWILIO_ACCOUNT_SID", "required when OTP_PROVIDER=twilio");
       require("TWILIO_AUTH_TOKEN", "required when OTP_PROVIDER=twilio");
       require("TWILIO_VERIFY_SERVICE_SID", "required when OTP_PROVIDER=twilio");
+    }
+    if (e.SMS_PROVIDER === "twilio") {
+      require("TWILIO_ACCOUNT_SID", "required when SMS_PROVIDER=twilio");
+      require("TWILIO_AUTH_TOKEN", "required when SMS_PROVIDER=twilio");
+      require("TWILIO_MESSAGING_SERVICE_SID", "required when SMS_PROVIDER=twilio");
+      require("API_PUBLIC_URL", "required when SMS_PROVIDER=twilio");
     }
     if (e.EMAIL_PROVIDER === "resend") {
       require("RESEND_API_KEY", "required when EMAIL_PROVIDER=resend");

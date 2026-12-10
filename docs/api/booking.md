@@ -77,7 +77,7 @@ not overlap, errors are logged with their stack and never thrown, and the timer 
 into a booking of the signed-in customer and answers 201 `AppointmentView`.
 
 ```json
-{ "holdId": "<hold id>", "notes": "optional, up to 500 chars", "usePets": { "new-1": "<saved pet id>" } }
+{ "holdId": "<hold id>", "notes": "optional, up to 500 chars", "usePets": { "new-1": "<saved pet id>" }, "smsConsent": true }
 ```
 
 Steps, in this order:
@@ -98,13 +98,14 @@ Steps, in this order:
    stays `HELD`). The visit gets `pet_id` and `pending_pet = null`.
 4. **Booking:** `customer_id` = token, `status` `BOOKED`, `hold_expires_at` null, `notes`. Audit
    `appointment.create` (`after`: `{ source: "ONLINE", status: "BOOKED", petVisitIds }`), plus `pet.create` for each
-   saved pet; outbox `appointment.booked` `{ appointmentId }`.
+   saved pet. With `smsConsent`, SMS consent is recorded with source `BOOKING_FORM` when it differs from the current
+   value (plus audit `customer.consent`); absent = no change. Then outbox `appointment.booked` `{ appointmentId }`.
 
 `AppointmentView` (`appointment-view.ts`): `id`, `status`, `source`, `bookingMode`, `startsAt` (`dropOffAt` in
 drop-off mode, else the earliest work segment start), `dropOffAt`, `estimatedReadyAt`, `notes`, `cancelledAt`, and
 `pets[]` in position order with `visitId`, `petId`, `petName`, `status`, `priceCentsQuoted`, `services[]`
 (`serviceId`, `priceCents`, `durationMin`) and `segments[]` in start order (`id`, `stage`, `employeeId`,
-`resourceId`, `startsAt`, `endsAt`). The staff view adds `customerId`, `createdByStaffId` and `cancelReason`.
+`resourceId`, `startsAt`, `endsAt`). The staff view adds `customerId`, `createdByStaffId`, `cancelReason` and `customerSmsConsent` (the customer's current SMS consent, see [Notifications](notifications.md#consent)).
 
 | Error | When |
 | --- | --- |
@@ -161,7 +162,8 @@ before any slot check); then validated outside the transaction: pets rebuilt wit
 context for the slot's local day plus one, without the appointment's own segments → the booking mode must match
 (400 `slot.bookingMode`) → `validatePlan` (`verdictError`). Then one transaction: lock the appointment `FOR UPDATE`
 → release expired holds → re-check `BOOKED` (409 `CONFLICT`) → `PlanWriter.replace` (old segments deleted, new ones
-inserted) → `booking_mode` from the slot, `manage_version + 1` → outbox `appointment.changed` `{ appointmentId }` →
+inserted) → `booking_mode` from the slot, `manage_version + 1` → outbox `appointment.changed` `{ appointmentId }` only when the
+start or the ready time changed (ruling R22: a move to the same times, e.g. another groomer, sends the owner nothing) →
 audit `appointment.reschedule` or `appointment.move` with `before { startsAt, readyAt }` and
 `after { startsAt, readyAt, override }`. A time someone else took meanwhile is 409 `SLOT_TAKEN`, either from
 `validatePlan` or from the exclusion constraint (`23P01`); in both cases the transaction rolls back and the old
@@ -191,7 +193,7 @@ segment assigned to them (else 404). Holds (live or released) are never visible:
 | `POST /staff/appointments/:id/status` | `{ action: "CANCEL" \| "NO_SHOW", reason? }` | 200 `StaffAppointmentView` |
 | `POST /staff/walk-in` | `{ customerId, pets, override? }` | 201 `StaffAppointmentView` |
 
-`StaffAppointmentView` is the owner view plus `customerId`, `createdByStaffId` and `cancelReason`.
+`StaffAppointmentView` is the owner view plus `customerId`, `createdByStaffId`, `cancelReason` and `customerSmsConsent`.
 
 **Book:** validated outside the transaction: the customer must exist in the organization and not be deleted (404)
 → `resolve(pets, customerId)` → the new-pet weight/size check (`assertNewPetSizes`, 400 `pets.<i>.sizeClass`) → slot

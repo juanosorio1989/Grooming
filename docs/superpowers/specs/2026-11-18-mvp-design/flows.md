@@ -71,6 +71,8 @@ record payment (amount, method; optional) → name of person picking up → pet
 
 ## Notifications (templates, EN + ES)
 
+Change 2026-12-06 (owner): reminders by DB polling, no manage link (tracking link), SMS only plus email for the link notice.
+
 | Event | Template | When |
 |---|---|---|
 | Booked | `appointment.confirmed` | immediately (drop-off shows ready estimate) |

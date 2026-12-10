@@ -30,7 +30,7 @@ Sign-in codes are sent only when you ask for one on the sign-in screen.
 
 ## What we send
 
-- Booking confirmation, with a link to manage the booking.
+- Booking confirmation, with a link to the booking details.
 - Reminders 24 hours and 2 hours before the appointment.
 - Changes and cancellations.
 - At check-in, a private link to follow the visit live.
@@ -43,11 +43,11 @@ Messages are in English or Spanish, as you choose. Frequency varies with your ap
 
 ## Examples
 
-- "Wagcast: Max is booked at Happy Paws Grooming, Sat Dec 12, 10:00 AM. Manage your booking:
-  https://wagcast.com/m/… Reply STOP to opt out."
+- "Wagcast: Max booked at Happy Paws Grooming, Sat, Dec 12, 10:00 AM. Details:
+  https://wagcast.com/t/… Reply STOP to opt out."
 - "Wagcast: Max is checked in at Happy Paws Grooming. Follow the visit: https://wagcast.com/t/…"
-- "Wagcast: Max está listo para recoger en Happy Paws Grooming. Mira el reporte:
-  https://wagcast.com/t/… Responde STOP para cancelar."
+- "Wagcast: ¡Max está listo para recoger en Happy Paws Grooming! Mira el reporte:
+  https://wagcast.com/t/…"
 
 
 ## Stop and help

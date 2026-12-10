@@ -77,6 +77,9 @@ does the work each interval (see `docs/api/visits.md`, Workers).
 | `ETA_WORKER_INTERVAL_MS` | `300000` | recomputes visit ETAs (RECEIVED/IN_PROGRESS, today's appointments) and queues ETA notices |
 | `KENNEL_OVERSTAY_INTERVAL_MS` | `300000` | extends a READY pet's kennel to now + 15 min, flags kennel conflicts |
 | `MEDIA_PURGE_INTERVAL_MS` | `60000` | purges deleted and stale pending media |
+| `NOTIFY_DISPATCH_INTERVAL_MS` | `10000` | turns outbox events into notification SMS rows |
+| `NOTIFY_SEND_INTERVAL_MS` | `10000` | sends queued notification SMS |
+| `REMINDER_WORKER_INTERVAL_MS` | `60000` | queues appointment reminders |
 
 Database settings the workers need:
 

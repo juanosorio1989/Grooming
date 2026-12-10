@@ -14,13 +14,16 @@ import type {
 } from "@grooming/contracts";
 import { AuditService } from "../audit/audit.service.js";
 import { Encryptor } from "../auth/crypto/encryption.js";
+import { ConsentService } from "../notifications/consent.service.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { TenancyService } from "../tenancy/tenancy.service.js";
+import { assertActiveCustomer } from "./active-customer.js";
 
 const DAY_MS = 86_400_000;
 const MAX_RESULTS = 50;
 
-function toView(c: Customer): CustomerView {
+/** The profile fields of `CustomerView`; the consent value comes from `ConsentService`. */
+function profileView(c: Customer): Omit<CustomerView, "smsConsent"> {
   return {
     id: c.id,
     name: c.name,
@@ -32,15 +35,22 @@ function toView(c: Customer): CustomerView {
   };
 }
 
+function toView(c: Customer, smsConsent: boolean): CustomerView {
+  return { ...profileView(c), smsConsent };
+}
+
 /**
  * Keys of `auditShape` that identify the person. `DELETE /me` strips exactly these
- * from the customer's audit rows; keep the list in sync with `toView`.
+ * from the customer's audit rows; keep the list in sync with `profileView`.
  */
 export const CUSTOMER_AUDIT_PII_KEYS = ["name", "phone", "email", "emergencyPhone"] as const;
 
-/** Audit snapshot: never contains the notes text. */
+/**
+ * Audit snapshot: never contains the notes text, nor the consent value (consent changes
+ * have their own `customer.consent` audit rows).
+ */
 function auditShape(c: Customer) {
-  return { ...toView(c), hasPrivateNotes: c.privateNotesEnc !== null };
+  return { ...profileView(c), hasPrivateNotes: c.privateNotesEnc !== null };
 }
 
 @Injectable()
@@ -50,11 +60,12 @@ export class CustomersService {
     private readonly tenancy: TenancyService,
     private readonly audit: AuditService,
     private readonly encryptor: Encryptor,
+    private readonly consent: ConsentService,
   ) {}
 
-  private staffView(actor: AccessClaims, c: Customer): StaffCustomerView {
-    if (actor.role === "EMPLOYEE") return toView(c);
-    return { ...toView(c), privateNotes: c.privateNotesEnc ? this.encryptor.decrypt(c.privateNotesEnc) : null };
+  private staffView(actor: AccessClaims, c: Customer, smsConsent: boolean): StaffCustomerView {
+    if (actor.role === "EMPLOYEE") return toView(c, smsConsent);
+    return { ...toView(c, smsConsent), privateNotes: c.privateNotesEnc ? this.encryptor.decrypt(c.privateNotesEnc) : null };
   }
 
   /** EMPLOYEE scope: a segment assigned to them within 30 days back or ahead. */
@@ -94,7 +105,8 @@ export class CustomersService {
       orderBy: [{ name: "asc" }, { id: "asc" }],
       take: MAX_RESULTS,
     });
-    return rows.map((c) => this.staffView(actor, c));
+    const consent = await this.consent.smsConsentMany(this.prisma, organizationId, rows.map((c) => c.id));
+    return rows.map((c) => this.staffView(actor, c, consent.get(c.id) ?? false));
   }
 
   async get(actor: AccessClaims, id: string): Promise<StaffCustomerView> {
@@ -103,7 +115,7 @@ export class CustomersService {
       where: { id, organizationId, deletedAt: null, ...(actor.role === "EMPLOYEE" ? this.employeeScope(actor) : {}) },
     });
     if (!row) throw new NotFoundException("Customer not found");
-    return this.staffView(actor, row);
+    return this.staffView(actor, row, await this.consent.smsConsent(this.prisma, organizationId, row.id));
   }
 
   async create(actor: AccessClaims, body: CustomerCreate, ip: string | null): Promise<StaffCustomerView> {
@@ -130,7 +142,11 @@ export class CustomersService {
           { orgId, actorType: "STAFF", actorId: actor.sub, action: "customer.create", entity: "customer", entityId: row.id, after: auditShape(row), ip },
           tx,
         );
-        return this.staffView(actor, row);
+        // `false` on a new customer is the default: nothing to record.
+        if (body.smsConsent !== undefined) {
+          await this.consent.captureSms(tx, orgId, row.id, body.smsConsent, "RECEPTION", { actorType: "STAFF", actorId: actor.sub, ip });
+        }
+        return this.staffView(actor, row, await this.consent.smsConsent(tx, orgId, row.id));
       });
     } catch (e) {
       // Lost a race with a concurrent create of the same phone.
@@ -148,6 +164,14 @@ export class CustomersService {
   async patch(actor: AccessClaims, id: string, body: CustomerPatch, ip: string | null): Promise<StaffCustomerView> {
     const orgId = await this.tenancy.getOrgId();
     return this.prisma.$transaction(async (tx) => {
+      // Customer row first (branch lock order), so `setSms` below never upgrades a lock partway through.
+      try {
+        await assertActiveCustomer(tx, orgId, id, "update");
+      } catch (err) {
+        // `assertActiveCustomer` answers 401 (customer tokens); for staff a missing customer is 404.
+        if (err instanceof UnauthorizedException) throw new NotFoundException("Customer not found");
+        throw err;
+      }
       const before = await tx.customer.findFirst({ where: { id, organizationId: orgId, deletedAt: null } });
       if (!before) throw new NotFoundException("Customer not found");
       const notesChanged = body.privateNotes !== undefined;
@@ -168,7 +192,10 @@ export class CustomersService {
         },
         tx,
       );
-      return this.staffView(actor, row);
+      if (body.smsConsent !== undefined) {
+        await this.consent.captureSms(tx, orgId, id, body.smsConsent, "RECEPTION", { actorType: "STAFF", actorId: actor.sub, ip });
+      }
+      return this.staffView(actor, row, await this.consent.smsConsent(tx, orgId, id));
     });
   }
 
@@ -187,12 +214,17 @@ export class CustomersService {
     const row = await this.prisma.customer.findFirst({ where: { id: actor.sub, organizationId, deletedAt: null } });
     // A token outlives `DELETE /me`: a missing or deleted customer is 401, like every customer route.
     if (!row) throw new UnauthorizedException({ code: "UNAUTHORIZED" });
-    return { ...toView(row), identities: await this.identities(this.prisma, organizationId, row.id) };
+    return {
+      ...toView(row, await this.consent.smsConsent(this.prisma, organizationId, row.id)),
+      identities: await this.identities(this.prisma, organizationId, row.id),
+    };
   }
 
   async patchMe(actor: AccessClaims, body: MePatch, ip: string | null): Promise<MeView> {
     const orgId = await this.tenancy.getOrgId();
     return this.prisma.$transaction(async (tx) => {
+      // Customer row first (branch lock order); missing or deleted → 401, as before.
+      await assertActiveCustomer(tx, orgId, actor.sub, "update");
       const before = await tx.customer.findFirst({ where: { id: actor.sub, organizationId: orgId, deletedAt: null } });
       if (!before) throw new UnauthorizedException({ code: "UNAUTHORIZED" });
       const row = await tx.customer.update({
@@ -208,7 +240,10 @@ export class CustomersService {
         { orgId, actorType: "CUSTOMER", actorId: actor.sub, action: "customer.update", entity: "customer", entityId: actor.sub, before: auditShape(before), after: auditShape(row), ip },
         tx,
       );
-      return { ...toView(row), identities: await this.identities(tx, orgId, actor.sub) };
+      if (body.smsConsent !== undefined) {
+        await this.consent.captureSms(tx, orgId, actor.sub, body.smsConsent, "PROFILE", { actorType: "CUSTOMER", actorId: actor.sub, ip });
+      }
+      return { ...toView(row, await this.consent.smsConsent(tx, orgId, actor.sub)), identities: await this.identities(tx, orgId, actor.sub) };
     });
   }
 }

@@ -8,6 +8,10 @@ import { PetViewSchema, VaccineViewSchema } from "./pets";
 export const NotificationChannelSchema = z.enum(["WHATSAPP", "SMS", "EMAIL"]);
 export type NotificationChannel = z.infer<typeof NotificationChannelSchema>;
 
+/** Where a consent change came from (Prisma `ConsentSource`). */
+export const ConsentSourceSchema = z.enum(["BOOKING_FORM", "PROFILE", "RECEPTION", "INBOUND_STOP", "INBOUND_START"]);
+export type ConsentSource = z.infer<typeof ConsentSourceSchema>;
+
 /**
  * `GET /me/export`: everything the shop holds about the signed-in customer.
  * Never contains staff-only private notes or provider subjects. Media: READY
@@ -19,7 +23,7 @@ export const MeExportSchema = z.object({
   customer: CustomerViewSchema,
   identities: z.array(IdentityViewSchema.extend({ linkedAt: IsoInstantSchema })),
   consents: z.array(
-    z.object({ channel: NotificationChannelSchema, granted: z.boolean(), source: z.string(), changedAt: IsoInstantSchema }),
+    z.object({ channel: NotificationChannelSchema, granted: z.boolean(), source: ConsentSourceSchema, changedAt: IsoInstantSchema }),
   ),
   /** Every pet of the customer; `deletedAt` is null for a live pet, the removal instant for a removed one. */
   pets: z.array(PetViewSchema.extend({ vaccines: z.array(VaccineViewSchema), deletedAt: IsoInstantSchema.nullable() })),

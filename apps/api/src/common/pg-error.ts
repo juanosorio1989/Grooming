@@ -45,3 +45,18 @@ export function isTxConflict(err: unknown): boolean {
   if (e.meta?.code === "40001" || e.meta?.code === "40P01") return true;
   return typeof e.message === "string" && /\b(40001|40P01)\b|deadlock detected|could not serialize/.test(e.message);
 }
+
+/**
+ * Runs `fn` (a whole transaction) and runs it again, up to `retries` more times, while it fails
+ * with `isTxConflict` (Postgres aborted it to resolve a deadlock or serialization failure). The
+ * last error is thrown. `fn` must be safe to repeat: all its writes are in the transaction.
+ */
+export async function retryOnTxConflict<T>(fn: () => Promise<T>, retries = 1): Promise<T> {
+  for (let left = retries; ; left--) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (left <= 0 || !isTxConflict(err)) throw err;
+    }
+  }
+}

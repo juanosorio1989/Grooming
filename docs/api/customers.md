@@ -2,7 +2,12 @@
 
 Paths under `/v1`. Contracts: `packages/contracts/src/customers.ts`.
 
-`CustomerView`: `id, name (null until entered), phone, email, locale, emergencyPhone, createdAt`.
+`CustomerView`: `id, name (null until entered), phone, email, locale, emergencyPhone, smsConsent, createdAt`.
+`smsConsent` is the customer's current SMS consent (latest SMS consent row, `false` when none). A
+`smsConsent?` write field below appends a consent row only when the value changes (source `RECEPTION` for
+staff, `PROFILE` for `/me`) and then writes audit `customer.consent`; omitted = unchanged. The
+`customer.create` / `customer.update` audit snapshots never include it. See
+[Notifications](notifications.md#consent).
 Staff responses add `privateNotes` (decrypted with `Encryptor`, AES-256-GCM in `customer.private_notes_enc`)
 for OWNER and RECEPTION only; EMPLOYEE responses omit the field. Soft-deleted customers (`deletedAt`) are hidden.
 
@@ -11,15 +16,15 @@ for OWNER and RECEPTION only; EMPLOYEE responses omit the field. Soft-deleted cu
 | Route | Roles | Notes |
 |---|---|---|
 | `GET /staff/customers?q=` | OWNER, RECEPTION, EMPLOYEE | `q` matches name (case-insensitive contains) or phone digits (contains). Max 50, ordered by name. EMPLOYEE sees only customers with a segment assigned to them within 30 days back or ahead. |
-| `POST /staff/customers` | OWNER, RECEPTION | `{ name, phone, locale, email?, emergencyPhone? }` -> 201, `createdVia: RECEPTION` (the schema's staff-created value). Phone already in the org -> `409 CONFLICT`, `detail` = existing customer id. Audit `customer.create`. |
+| `POST /staff/customers` | OWNER, RECEPTION | `{ name, phone, locale, email?, emergencyPhone?, smsConsent? }` -> 201, `createdVia: RECEPTION` (the schema's staff-created value). Phone already in the org -> `409 CONFLICT`, `detail` = existing customer id. Audit `customer.create`. |
 | `GET /staff/customers/:id` | OWNER, RECEPTION, EMPLOYEE | EMPLOYEE under the same scope as search (404 otherwise). |
-| `PATCH /staff/customers/:id` | OWNER, RECEPTION | `name, email, locale, emergencyPhone, privateNotes` (null clears email, emergencyPhone and privateNotes). Phone is not editable (400). Audit `customer.update`; notes are never in the audit row, only `privateNotesChanged`. |
+| `PATCH /staff/customers/:id` | OWNER, RECEPTION | `name, email, locale, emergencyPhone, privateNotes, smsConsent` (null clears email, emergencyPhone and privateNotes). Phone is not editable (400). Audit `customer.update`; notes are never in the audit row, only `privateNotesChanged`. |
 
 ## Owner (`CustomerAuth`)
 
 - `GET /me` -> `MeView`. `MeView` is `CustomerView` plus
   `identities: [{ provider: "GOOGLE", email }]` (`[]` when no sign-in account is linked; the Google `sub` is never shown).
-- `PATCH /me` `{ name?, email?, locale?, emergencyPhone? }` -> `MeView`. Audit `customer.update` with `actorType: CUSTOMER`.
+- `PATCH /me` `{ name?, email?, locale?, emergencyPhone?, smsConsent? }` -> `MeView`. Audit `customer.update` with `actorType: CUSTOMER`.
 - Link or unlink Google: `POST`/`DELETE /me/identities/google`, see [owner sign-in](owner-sign-in.md#profile-link-and-unlink).
 - Staff customer views (`/staff/customers*`) do not include `identities`.
 - `GET /me/export` -> `MeExport`, see below.
@@ -49,8 +54,10 @@ Never includes staff-only private notes or the Google `sub`.
 Irreversible, one transaction (`apps/api/src/customers/account.service.ts`). Lock order: customer
 `FOR UPDATE`, then pets, then appointments and their visits (booking writes also lock the customer
 first). Visit writes (check-in locks appointment → visits → vaccines → pet) and vaccine updates
-(pet → vaccine) take some of these rows in another order, so a race with them can deadlock:
-Postgres aborts one side and it answers `409 CONFLICT`; the client retries.
+(pet → vaccine) take some of these rows in another order, and the notification dispatcher's
+log insert takes an FK `FOR KEY SHARE` lock on the customer row, so a race with them can deadlock:
+Postgres aborts one side (`40P01`, or `40001`). `DELETE /me` then reruns its whole transaction once
+(ruling R24); a second abort answers `409 CONFLICT` and the client retries.
 
 1. Not-yet-started appointments (`appointmentStartsAt` after now): `HELD` ones are released
    (`HOLD_RELEASED`, by `CUSTOMER`, no outbox row); `BOOKED` ones are cancelled like any cancel
@@ -69,8 +76,16 @@ Postgres aborts one side and it answers `409 CONFLICT`; the client retries.
    `name "Deleted pet"`, `breed "-"`, with breed code, birth date, medical and behavior notes, vet
    name and phone cleared and empty allergies and temperament; live pets get `deletedAt`.
 3. Identities deleted; unprocessed outbox rows whose `payload.customerId` is this customer, or whose
-   `payload.appointmentId` is one of their appointments, deleted. Processed rows stay.
-4. Customer: `name`, `email`, `emergencyPhone`, private notes cleared, `phone = "deleted:<id>"`
+   `payload.appointmentId` is one of their appointments, deleted. Processed rows stay; they hold no
+   email address, because the notification dispatcher strips `googleEmail` and `notifyEmail` from a
+   `customer.identity_linked` payload when it processes it (`customerId` stays).
+4. Notification log: the customer's `QUEUED` rows become `SKIPPED` `customer_deleted` (nothing is
+   sent afterwards); every row of the customer gets `vars = {}` and `customer_id = null`. Status,
+   error code, provider message id and times stay for the shop's delivery records. This is not full
+   unlinkability: a row's `appointment_id` still points to the customer's appointment, which stays
+   (anonymized, no personal data) with `customer_id` to the anonymized customer. A row queued after
+   this transaction is scrubbed the same way by the sender when it skips it.
+   Customer: `name`, `email`, `emergencyPhone`, private notes cleared, `phone = "deleted:<id>"`
    (keeps the per-organization phone index unique), `deletedAt` set. Consents stay as evidence.
    A `cancel_reason` staff typed on one of the customer's appointments stays: it is the shop's own
    record (it is never in the audit and the customer never sees it).

@@ -145,6 +145,30 @@ describe("PATCH /v1/staff/segments/:id", () => {
     expect(env.staffIds).toContain(B);
   });
 
+  it("ruling R22: a staff-only move (same times, another groomer) writes no appointment.changed; a time move writes one", async () => {
+    const C = (await createStaff(ctx.prisma, f, { email: "groomer2@test.dev", role: "EMPLOYEE" })).id;
+    await ctx.prisma.employeeProfile.create({ data: { staffUserId: C, displayName: "Kim", skills: ["GROOMER"] } });
+    await ctx.prisma.employeeService.create({ data: { staffUserId: C, serviceId: groomId } });
+    await ctx.prisma.staffLocation.create({ data: { staffUserId: C, locationId: f.locationId } });
+    await ctx.prisma.workingHours.create({
+      data: { organizationId: f.orgId, staffUserId: C, locationId: f.locationId, weekday: 2, startTime: t("08:00"), endTime: t("17:00") },
+    });
+    const tok = await token();
+    const booked = await book(tok);
+    const groom = seg(booked, "GROOM");
+    const changed = () => ctx.prisma.outboxEvent.count({ where: { type: "appointment.changed", payload: { equals: { appointmentId: booked.id } } } });
+
+    const res = await move(groom.id, { startsAt: groom.startsAt, staffUserId: C }, tok);
+    expect(res.status).toBe(200);
+    expect(seg(res.body as StaffAppointmentView, "GROOM")).toMatchObject({ employeeId: C, startsAt: groom.startsAt });
+    expect((res.body as StaffAppointmentView).estimatedReadyAt).toBe(booked.estimatedReadyAt);
+    expect(await changed()).toBe(0);
+    expect(await ctx.prisma.auditLog.count({ where: { action: "segment.move" } })).toBe(1);
+
+    expect((await move(groom.id, { startsAt: iso(ms(groom.startsAt) + 30 * MIN) }, tok)).status).toBe(200);
+    expect(await changed()).toBe(1);
+  });
+
   it("onto a time the groomer is busy → 409 SLOT_TAKEN and nothing changes", async () => {
     const tok = await token();
     const booked = await book(tok);

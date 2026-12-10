@@ -100,6 +100,14 @@ describe("AppointmentCreateSchema", () => {
   });
 });
 
+describe("AppointmentCreateSchema smsConsent", () => {
+  it("is optional and boolean", () => {
+    expect(AppointmentCreateSchema.safeParse({ holdId: HOLD }).success).toBe(true);
+    expect(AppointmentCreateSchema.safeParse({ holdId: HOLD, smsConsent: true }).success).toBe(true);
+    expect(AppointmentCreateSchema.safeParse({ holdId: HOLD, smsConsent: "yes" }).success).toBe(false);
+  });
+});
+
 describe("StaffStatusSchema", () => {
   it('rejects action "COMPLETE"', () => {
     expect(StaffStatusSchema.safeParse({ action: "COMPLETE" }).success).toBe(false);

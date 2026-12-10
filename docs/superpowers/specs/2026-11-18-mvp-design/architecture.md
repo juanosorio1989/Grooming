@@ -96,6 +96,8 @@ Router, providers and BullMQ reminder jobs copied from BeautySpa. New
 templates in [flows](flows.md). Debounce of ETA messages in
 [tracking](tracking.md).
 
+Change 2026-12-06 (owner): reminders by DB polling, no manage link (tracking link), SMS only plus email for the link notice.
+
 ## PWA
 
 As BeautySpa, plus: the groomer screen caches today's assigned visits for

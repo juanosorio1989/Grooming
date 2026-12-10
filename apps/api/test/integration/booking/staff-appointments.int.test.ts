@@ -260,6 +260,21 @@ describe("/v1/staff/appointments and /v1/staff/walk-in", () => {
     expect(await ctx.prisma.appointment.count()).toBe(0);
   });
 
+  it("ruling R22: a move to the same times → 200, audit appointment.move, but no appointment.changed", async () => {
+    const token = await staff();
+    const id = await bookSaved(token, "08:00");
+    const free = await auth(request(server()).get("/v1/availability").query({ from: FROM, excludeAppointmentId: id }), token);
+    expect(free.status).toBe(200);
+    const same = slotAt(free.body.slots as SlotView[], "08:00");
+
+    await ctx.prisma.outboxEvent.deleteMany();
+    const moved = await move(id, { slot: same }, token);
+    expect(moved.status).toBe(200);
+    expect(moved.body).toMatchObject({ id, startsAt: local("08:00") });
+    expect(await ctx.prisma.auditLog.count({ where: { action: "appointment.move" } })).toBe(1);
+    expect(await ctx.prisma.outboxEvent.count({ where: { type: "appointment.changed" } })).toBe(0);
+  });
+
   it("move to a free time → 200, audit appointment.move; move onto a busy time → 409, segments unchanged; a deleted customer's appointment → 404", async () => {
     const token = await staff();
     const id = await bookSaved(token, "08:00");

@@ -6,6 +6,8 @@ import { APPOINTMENT_VIEW_INCLUDE, appointmentStartsAt, toAppointmentView } from
 import { AppointmentsService } from "../booking/appointments.service.js";
 import { HoldReleaseService } from "../booking/hold-release.service.js";
 import { MEDIA_PURGE_EVENT } from "../media/media-purge.worker.js";
+import { retryOnTxConflict } from "../common/pg-error.js";
+import { latestSmsConsent } from "../notifications/consent.service.js";
 import { StorageService } from "../media/storage.service.js";
 import { PET_AUDIT_PII_KEYS, PetsService, withVaccines } from "../pets/pets.service.js";
 import { PrismaService } from "../prisma/prisma.service.js";
@@ -104,6 +106,8 @@ export class AccountService {
         email: customer.email,
         locale: customer.locale as Locale,
         emergencyPhone: customer.emergencyPhoneE164,
+        // From the `consents` list below (same ordering as `ConsentService`), so the two always agree.
+        smsConsent: latestSmsConsent(consents),
         createdAt: customer.createdAt.toISOString(),
       },
       identities: identities.map((i) => ({ provider: i.provider, email: i.email, linkedAt: i.createdAt.toISOString() })),
@@ -127,8 +131,10 @@ export class AccountService {
    * appointments and their visits (locked by the updates below). Customer writes (holds,
    * bookings, identities) take the customer lock first, so they serialize with this. Visit
    * writes (check-in: appointment → visits → pet_vaccine → pet) and vaccine updates
-   * (pet → pet_vaccine) take some of these rows in another order, so a race with them can
-   * deadlock: Postgres aborts one transaction (`40P01`), which answers 409 `CONFLICT`
+   * (pet → pet_vaccine) take some of these rows in another order, and the notification
+   * dispatcher's log insert takes a `FOR KEY SHARE` lock on the customer row, so a race with them
+   * can deadlock: Postgres aborts one transaction (`40P01`, or `40001`). The whole transaction is
+   * then run once more (ruling R24, `retryOnTxConflict`); a second abort answers 409 `CONFLICT`
    * (`isTxConflict`) and the client retries. Deleted customer → 401.
    *
    * 1. Not-yet-started appointments of the customer: HELD → released (`HOLD_RELEASED`, by
@@ -144,7 +150,9 @@ export class AccountService {
    *    `deletedAt = now` (already removed pets keep their deletion time).
    * 3. Identities deleted; unprocessed outbox rows whose payload names this customer or one of
    *    their appointments deleted.
-   * 4. Customer anonymized (`phoneE164 = "deleted:" + id` keeps the per-org unique index),
+   * 4. Notification log: QUEUED rows → SKIPPED `customer_deleted`; every row of the customer gets
+   *    `vars = {}` and `customer_id = null` (status, error, provider id and times stay).
+   *    Customer anonymized (`phoneE164 = "deleted:" + id` keeps the per-org unique index),
    *    `deletedAt = now`. Consents stay as evidence.
    * 5. Customer refresh tokens revoked.
    * 6. PII keys stripped from this customer's audit rows, then audit `customer.delete`.
@@ -154,7 +162,13 @@ export class AccountService {
   async delete(p: AccessClaims, ip: string | null): Promise<void> {
     const orgId = await this.tenancy.getOrgId();
     const customerId = p.sub;
-    await this.prisma.$transaction(async (tx) => {
+    // Ruling R24: a deadlock with a concurrent writer (e.g. the notification dispatcher inserting a
+    // log row that references this customer) aborts one side; this side retries once.
+    await retryOnTxConflict(() => this.deleteInTx(orgId, customerId, ip));
+  }
+
+  private deleteInTx(orgId: string, customerId: string, ip: string | null): Promise<void> {
+    return this.prisma.$transaction(async (tx) => {
       const now = new Date();
       await assertActiveCustomer(tx, orgId, customerId, "update");
 
@@ -187,6 +201,14 @@ export class AccountService {
           AND (payload->>'customerId' = ${customerId}
             OR payload->>'appointmentId' IN (
               SELECT id::text FROM appointment WHERE organization_id = ${orgId}::uuid AND customer_id = ${customerId}::uuid))`;
+
+      // Notification log: nothing queued may go out, and no row keeps the owner's data. The sender
+      // finishes rows only `WHERE status = 'QUEUED'`, and skips a row whose customer is gone.
+      await tx.notificationLog.updateMany({
+        where: { organizationId: orgId, customerId, status: "QUEUED" },
+        data: { status: "SKIPPED", error: "customer_deleted", nextAttemptAt: null },
+      });
+      await tx.notificationLog.updateMany({ where: { organizationId: orgId, customerId }, data: { vars: {}, customerId: null } });
 
       await tx.customer.update({
         where: { id: customerId },

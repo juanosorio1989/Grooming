@@ -12,7 +12,11 @@ export interface LinkArgs {
   sub: string;
   email: string;
   name: string | null;
-  /** True when the customer existed before this request: write the `customer.identity_linked` outbox row. */
+  /**
+   * True when the customer existed before this request: write the `customer.identity_linked` outbox row.
+   * Callers decide it inside the same transaction, under the customer row lock (OTP verify: whether its
+   * insert created the row), never from a read made before the transaction.
+   */
   notify: boolean;
   actorIp: string | null;
 }

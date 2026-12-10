@@ -12,6 +12,9 @@ export async function configureApp(app: INestApplication, env: Env): Promise<voi
   app.setGlobalPrefix("v1");
   // false, a hop count, or a list of trusted proxy IPs/CIDRs; never `true` (see `TRUST_PROXY` in env.ts).
   (app as NestExpressApplication).set("trust proxy", env.TRUST_PROXY);
+  // Form bodies are parsed flat (`extended: false`): Twilio signs the POST params exactly as sent,
+  // so `a[b]=c` must stay the key `a[b]`. Replaces Nest's default urlencoded parser (same name).
+  (app as NestExpressApplication).useBodyParser("urlencoded", { extended: false });
   app.use(helmet());
   app.use(cookieParser());
   // Native clients do not use CORS, so `x-token-transport` is deliberately not allowed for browsers.

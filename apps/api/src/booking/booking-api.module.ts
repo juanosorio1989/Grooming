@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { AuditModule } from "../audit/audit.module.js";
 import { AvailabilityModule } from "../availability/availability.module.js";
+import { NotificationsModule } from "../notifications/notifications.module.js";
 import { PetsModule } from "../pets/pets.module.js";
 import { AppointmentsController } from "./appointments.controller.js";
 import { AppointmentsService } from "./appointments.service.js";
@@ -18,7 +19,7 @@ import { StaffAppointmentsService } from "./staff-appointments.service.js";
  * module can use the availability context loader without an import cycle.
  */
 @Module({
-  imports: [BookingModule, AvailabilityModule, PetsModule, AuditModule],
+  imports: [BookingModule, AvailabilityModule, PetsModule, AuditModule, NotificationsModule],
   controllers: [HoldsController, AppointmentsController, MeAppointmentsController, StaffAppointmentsController, StaffWalkInController],
   providers: [HoldsService, HoldSweeper, AppointmentsService, StaffAppointmentsService],
   exports: [HoldsService, AppointmentsService],

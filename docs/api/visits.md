@@ -442,7 +442,10 @@ id order, `FOR UPDATE`):
    staff, resource, `estimatedReadyAt`, `override`, and `segments` (each
    changed row: id, stage, before/after `startsAt`, `endsAt`, `blockEndsAt`,
    `staffUserId`, `resourceId`). Never names or phones.
-8. Outbox `appointment.changed` `{ appointmentId }`. After commit a realtime
+8. Outbox `appointment.changed` `{ appointmentId }`, only when the appointment
+   start (`appointmentStartsAt`) or `estimatedReadyAt` changed (ruling R22: a
+   staff-only move, e.g. another groomer at the same time, sends the owner
+   nothing). After commit a realtime
    `segment` event for the visit.
 
 ## Workers

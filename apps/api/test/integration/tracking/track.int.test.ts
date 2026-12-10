@@ -313,6 +313,12 @@ describe("tracking links, /track and owner tracking", () => {
     expect((await track(tokenForeign)).status).toBe(404);
     expect((await request(server()).get(`/v1/track/${tokenForeign}/stream`)).status).toBe(404);
     await expect(links.linkFor(foreign.id)).rejects.toMatchObject({ status: 404 });
+    // linkForOrg: the explicit organization decides; another organization's appointment is null, not 404.
+    expect(await links.linkForOrg(f.orgId, foreign.id)).toBeNull();
+    const foreignToken = await links.linkForOrg(other.orgId, foreign.id);
+    expect(foreignToken).not.toBeNull();
+    expect(links.verify(foreignToken!)?.appointmentId).toBe(foreign.id);
+    expect(await links.linkForOrg(f.orgId, randomUUID())).toBeNull();
 
     const cancelled = await seedTodayAppt(ctx.prisma, f, groomId, [{ petId: f.petId }], { startAt: anchor, status: "CANCELLED" });
     expect((await track(links.sign(cancelled.appointmentId, exp))).status).toBe(404);

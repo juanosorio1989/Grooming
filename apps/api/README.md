@@ -22,6 +22,11 @@ invalid key names, never values.
 | `DATA_ENCRYPTION_KEY` | required; base64 of exactly 32 bytes (`secrets:gen`) |
 | `JWT_KEY_ID`, `DATA_ENCRYPTION_KEY_ID` | default `k1` |
 | `OTP_PROVIDER` | `console` (default) / `twilio` / `fake`; `fake` only when `NODE_ENV=test`; `twilio` needs `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID` |
+| `SMS_PROVIDER` | notification SMS: `console` (default) / `twilio` / `fake`; `fake` only when `NODE_ENV=test`; `twilio` needs `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_MESSAGING_SERVICE_SID`, `API_PUBLIC_URL` (see `docs/api/notifications.md`) |
+| `API_PUBLIC_URL` | optional public API base URL, no trailing slash (Twilio webhook signatures) |
+| `SMS_NOTIFICATIONS_ENABLED` | `true`/`false`, default `false` (kill switch for notification SMS) |
+| `NOTIFY_DISPATCH_INTERVAL_MS`, `NOTIFY_SEND_INTERVAL_MS` | ms, default `10000`; `0` = off |
+| `REMINDER_WORKER_INTERVAL_MS` | ms, default `60000`; `0` = off |
 | `EMAIL_PROVIDER` | `console` (default) / `resend`; `resend` needs `RESEND_API_KEY`, `EMAIL_FROM` |
 | `COOKIE_SECURE` | `true`/`false`; default `true` only in production |
 | `COOKIE_DOMAIN` | optional |
@@ -36,7 +41,7 @@ invalid key names, never values.
 | `MEDIA_PURGE_INTERVAL_MS`, `HOLD_SWEEPER_INTERVAL_MS` | ms, default `60000`; `0` = off |
 | `GOOGLE_OAUTH_CLIENT_IDS` | comma-separated Google client IDs; empty (default) = Google sign-in off |
 
-`NODE_ENV=production` requires `OTP_PROVIDER=twilio` and `EMAIL_PROVIDER=resend`.
+`NODE_ENV=production` requires `OTP_PROVIDER=twilio`, `SMS_PROVIDER=twilio` and `EMAIL_PROVIDER=resend`.
 
 Global providers: `REDIS` (`ioredis` client from `REDIS_URL`, `src/redis/`), `RateLimitService` (`src/rate-limit/`,
 Redis fixed window `rl:<key>`: `consume`, `enforce` → 429 `RATE_LIMITED`, `peek`, `reset`, `hashKeyPart` for putting
