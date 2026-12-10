@@ -252,17 +252,38 @@ describe("SMS consent capture and views", () => {
 
   it("concurrent setSms calls for one customer append once (customer row lock)", async () => {
     const consent = ctx.app.get(ConsentService);
-    const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
-    // A writes, then holds its transaction open; B starts meanwhile. Without the lock B would
-    // read "no consent" before A commits and append a second row.
-    const a = ctx.prisma.$transaction(async (tx) => {
-      const wrote = await consent.setSms(tx, f.orgId, f.customerId, true, "INBOUND_START");
-      await pause(400);
-      return wrote;
-    });
-    await pause(100);
-    const b = ctx.prisma.$transaction((tx) => consent.setSms(tx, f.orgId, f.customerId, true, "INBOUND_START"));
-    expect(await Promise.all([a, b])).toEqual([true, false]);
+    // A writes and keeps its transaction open until released. B starts only once A holds the
+    // lock. A is released when B is seen waiting on a lock, or when B has finished (which only
+    // happens without the lock: B then read "no consent" before A committed and wrote too).
+    // No step depends on timing; the poll only decides when to release A.
+    let aHolds!: () => void;
+    const aHolding = new Promise<void>((r) => (aHolds = r));
+    let release!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    const a = ctx.prisma.$transaction(
+      async (tx) => {
+        const wrote = await consent.setSms(tx, f.orgId, f.customerId, true, "INBOUND_START");
+        aHolds();
+        await released;
+        return wrote;
+      },
+      { timeout: 30_000 },
+    );
+    await aHolding;
+    let bDone = false;
+    const b = ctx.prisma
+      .$transaction((tx) => consent.setSms(tx, f.orgId, f.customerId, true, "INBOUND_START"), { timeout: 30_000 })
+      .finally(() => (bDone = true));
+    for (;;) {
+      if (bDone) break;
+      const [w] = await ctx.prisma.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      if ((w?.n ?? 0) > 0) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    release();
+    const results = await Promise.all([a, b]);
+    expect(results).toEqual([true, false]);
     expect(await smsRows()).toHaveLength(1);
   });
 

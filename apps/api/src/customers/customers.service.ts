@@ -17,6 +17,7 @@ import { Encryptor } from "../auth/crypto/encryption.js";
 import { ConsentService } from "../notifications/consent.service.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { TenancyService } from "../tenancy/tenancy.service.js";
+import { assertActiveCustomer } from "./active-customer.js";
 
 const DAY_MS = 86_400_000;
 const MAX_RESULTS = 50;
@@ -163,6 +164,14 @@ export class CustomersService {
   async patch(actor: AccessClaims, id: string, body: CustomerPatch, ip: string | null): Promise<StaffCustomerView> {
     const orgId = await this.tenancy.getOrgId();
     return this.prisma.$transaction(async (tx) => {
+      // Customer row first (branch lock order), so `setSms` below never upgrades a lock partway through.
+      try {
+        await assertActiveCustomer(tx, orgId, id, "update");
+      } catch (err) {
+        // `assertActiveCustomer` answers 401 (customer tokens); for staff a missing customer is 404.
+        if (err instanceof UnauthorizedException) throw new NotFoundException("Customer not found");
+        throw err;
+      }
       const before = await tx.customer.findFirst({ where: { id, organizationId: orgId, deletedAt: null } });
       if (!before) throw new NotFoundException("Customer not found");
       const notesChanged = body.privateNotes !== undefined;
@@ -214,6 +223,8 @@ export class CustomersService {
   async patchMe(actor: AccessClaims, body: MePatch, ip: string | null): Promise<MeView> {
     const orgId = await this.tenancy.getOrgId();
     return this.prisma.$transaction(async (tx) => {
+      // Customer row first (branch lock order); missing or deleted → 401, as before.
+      await assertActiveCustomer(tx, orgId, actor.sub, "update");
       const before = await tx.customer.findFirst({ where: { id: actor.sub, organizationId: orgId, deletedAt: null } });
       if (!before) throw new UnauthorizedException({ code: "UNAUTHORIZED" });
       const row = await tx.customer.update({
