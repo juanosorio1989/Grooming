@@ -13,6 +13,7 @@ import { HealthModule } from "./health/health.module.js";
 import { LocationModule } from "./location/location.module.js";
 import { MailModule } from "./mail/mail.module.js";
 import { MediaModule } from "./media/media.module.js";
+import { NotificationsModule } from "./notifications/notifications.module.js";
 import { PrismaModule } from "./prisma/prisma.module.js";
 import { RateLimitModule } from "./rate-limit/rate-limit.module.js";
 import { RealtimeModule } from "./realtime/realtime.module.js";
@@ -24,5 +25,5 @@ import { TenancyModule } from "./tenancy/tenancy.module.js";
 import { TrackingModule } from "./tracking/tracking.module.js";
 import { VisitsModule } from "./visits/visits.module.js";
 
-@Module({ imports: [ConfigModule, PrismaModule, RedisModule, RateLimitModule, TenancyModule, LocationModule, AuditModule, MailModule, AuthModule, HealthModule, SettingsModule, ResourcesModule, CatalogModule, StaffModule, CustomersModule, PetsModule, PublicModule, BookingModule, AvailabilityModule, BookingApiModule, MediaModule, RealtimeModule, VisitsModule, TrackingModule] })
+@Module({ imports: [ConfigModule, PrismaModule, RedisModule, RateLimitModule, TenancyModule, LocationModule, AuditModule, MailModule, AuthModule, HealthModule, SettingsModule, ResourcesModule, CatalogModule, StaffModule, CustomersModule, PetsModule, PublicModule, BookingModule, AvailabilityModule, BookingApiModule, MediaModule, RealtimeModule, VisitsModule, TrackingModule, NotificationsModule] })
 export class AppModule {}

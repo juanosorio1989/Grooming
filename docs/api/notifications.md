@@ -43,6 +43,35 @@ Production (`NODE_ENV=production`) requires `SMS_PROVIDER=twilio` (error: `produ
 twilio`), like `OTP_PROVIDER`. Tests use `SMS_PROVIDER=fake` with every notification worker off
 (`apps/api/test/support/test-env.ts`). Twilio credentials live only in the gitignored `.env`.
 
+## Providers
+
+`apps/api/src/notifications/sms-provider.ts` defines `SmsProvider`
+(`send(to, body, statusCallbackUrl) → { providerMessageId }`) and the Nest token `SMS_PROVIDER`.
+`NotificationsModule` picks the implementation from `SMS_PROVIDER` and exports the token.
+
+- **twilio** (`twilio-sms.provider.ts`): Twilio Programmable Messaging over REST (no SDK).
+  `POST https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json` with Basic auth and a
+  form body `To`, `Body`, `MessagingServiceSid`, plus `StatusCallback` when given; aborted after
+  10 s. `providerMessageId` is the response `sid`.
+- **console** (`console-sms.provider.ts`, dev only): sends nothing, logs
+  `SMS to ***<last 2 digits>: <n> chars`; id `console-<uuid>`.
+- **fake** (`fake-sms.provider.ts`, tests only): records `{ to, body, statusCallbackUrl }` in
+  `sent`; `failNext(error)` makes the next send throw; `reset()`; ids `fake-<n>`. Integration
+  tests get it with `app.get<FakeSmsProvider>(SMS_PROVIDER)`.
+
+Twilio errors are typed so the sender can decide whether to retry:
+
+| Response | Error | Retry |
+|---|---|---|
+| 4xx with code 21610 (recipient replied STOP) | `SmsOptedOutError` | no |
+| 4xx with code 21211, 21614 or 21408 | `SmsInvalidRecipientError` | no |
+| any other 4xx, or a 2xx without `sid` | `SmsRejectedError` | no |
+| 429, 5xx, network error, timeout | `SmsUnavailableError` | yes |
+
+Error messages carry only the HTTP status and the Twilio code (for example
+`Twilio Messaging send failed: 400 (21610)`) or `network`/`timeout`. No provider logs or throws
+a phone number, a message body, the response text or the auth token.
+
 ## Templates
 
 `apps/api/src/notifications/templates.ts` is the source of truth for all copy; this page does not
