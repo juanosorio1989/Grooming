@@ -99,6 +99,26 @@ describe("renderSms", () => {
     expect(normalizeSpaces("10:00\u202FAM 1:30\u00A0PM")).toBe("10:00 AM 1:30 PM");
   });
 
+  it("cancelled ES renders exactly (time ends the sentence)", () => {
+    expect(renderSms("appointment.cancelled", "es", v)).toBe(
+      "Wagcast: Se canceló tu reserva en Happy Paws Grooming para Max y Luna el sáb, 12 de dic, 10:00 a.m.",
+    );
+  });
+
+  it("no ES key renders a doubled period after a.m./p.m.", () => {
+    for (const key of KEYS) {
+      expect(renderSms(key, "es", v)).not.toMatch(/[ap]\.m\.\./);
+    }
+  });
+
+  it("never rewrites user text: a shop named Dogs... stays Dogs...", () => {
+    for (const key of KEYS) {
+      for (const locale of ["en", "es"] as const) {
+        expect(renderSms(key, locale, { ...v, shop: "Dogs..." })).toContain("Dogs...");
+      }
+    }
+  });
+
   it("lengths stay within budget", () => {
     const long: TemplateVars = {
       ...v,

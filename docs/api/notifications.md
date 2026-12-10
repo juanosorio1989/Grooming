@@ -62,4 +62,5 @@ are stored in the log row's `vars` but never rendered. A missing required variab
 Rules: every SMS starts with `Wagcast:` and names the shop; the confirmation ends with the opt-out
 line (`Reply STOP to opt out.` / `Responde STOP para cancelar.`); no link shorteners. Every
 rendered SMS is at most 320 characters in both locales (worst case: four 12-character pet names,
-a 120-character link, a ready time).
+a 120-character link, a ready time). Spanish uses `la` instead of `las` for 1 o'clock times, and
+U+202F/U+00A0 from `Intl` output are normalized to plain spaces (they would force UCS-2).

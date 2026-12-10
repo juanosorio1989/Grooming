@@ -217,6 +217,8 @@ Exact copy (`{x}` = formatted variable, `[ … ]` = included only when the varia
 | ready | `Wagcast: {pet} is ready for pickup at {shop}! See the report card: {link}` | `Wagcast: ¡{pet} está listo para recoger en {shop}! Mira el reporte: {link}` |
 | identity_linked | `Wagcast: A Google account ({googleEmail}) was linked to your {shop} profile. Not you? Sign in and unlink it in Profile, or reply HELP.` | `Wagcast: Se vinculó una cuenta de Google ({googleEmail}) a tu perfil de {shop}. ¿No fuiste tú? Entra y desvincúlala en Perfil, o responde AYUDA.` |
 
+Applied in Task 2 (rulings R6–R8): ES length cap 320 like EN; ES uses `la` instead of `las` for 1 o'clock times; no extra period after an `a.m.`/`p.m.` time; U+202F/U+00A0 normalized to plain spaces.
+
 Email (link notice): subject `Google account linked to your {shop} profile` / `Cuenta de Google vinculada a tu perfil de {shop}`; text = the SMS sentence without the `Wagcast: ` prefix and without the HELP clause, then `Open your profile: {profileUrl}` / `Abre tu perfil: {profileUrl}`, then `— Wagcast`. `profileUrl` = `${WEB_ORIGIN}/me/profile`.
 
 - [ ] **Step 1: Write failing tests** in `templates.test.ts`, one fixture `v` (shop `Happy Paws Grooming`, timezone `America/New_York`, startsAt `2026-12-12T15:00:00Z`, petNames `["Max","Luna"]`, link `https://wagcast.com/t/v1.x.y.z`):

@@ -78,12 +78,11 @@ function joinNames(names: string[], locale: Locale): string {
   return `${list.slice(0, -1).join(", ")}${and}${list[list.length - 1]}`;
 }
 
-export function renderSms(key: SmsTemplateKey, locale: Locale, v: TemplateVars): string {
-  // Spanish times end in "a.m."/"p.m." and the copy adds a sentence period: collapse the double dot.
-  return renderRaw(key, locale, v).replace(/\.\.(?=\s|$)/g, ".");
-}
+// Adds a sentence period after a formatted date or time unless it already ends with one
+// (Spanish times end in "a.m."/"p.m."). Only used on Intl output, never on user text.
+const dot = (s: string): string => (s.endsWith(".") ? s : `${s}.`);
 
-function renderRaw(key: SmsTemplateKey, locale: Locale, v: TemplateVars): string {
+export function renderSms(key: SmsTemplateKey, locale: Locale, v: TemplateVars): string {
   const es = locale === "es";
   const shop = v.shop;
   const pets = (): string => joinNames(v.petNames ?? [], locale);
@@ -92,29 +91,29 @@ function renderRaw(key: SmsTemplateKey, locale: Locale, v: TemplateVars): string
   const link = (): string => need(v.link, "link");
   const ready = (): string => formatTime(need(v.readyAt, "readyAt"), locale, v.timezone);
   const readySentence = (): string =>
-    v.readyAt ? (es ? ` Listo hacia ${esArticle(ready())} ${ready()}.` : ` Ready around ${ready()}.`) : "";
+    v.readyAt ? (es ? ` Listo hacia ${esArticle(ready())} ${dot(ready())}` : ` Ready around ${dot(ready())}`) : "";
   const pet = (): string => need(v.petName, "petName");
 
   switch (key) {
     case "appointment.confirmed":
       return es
-        ? `Wagcast: ${pets()} reservado en ${shop}, ${when()}.${readySentence()} Detalles: ${link()} Responde STOP para cancelar.`
-        : `Wagcast: ${pets()} booked at ${shop}, ${when()}.${readySentence()} Details: ${link()} Reply STOP to opt out.`;
+        ? `Wagcast: ${pets()} reservado en ${shop}, ${dot(when())}${readySentence()} Detalles: ${link()} Responde STOP para cancelar.`
+        : `Wagcast: ${pets()} booked at ${shop}, ${dot(when())}${readySentence()} Details: ${link()} Reply STOP to opt out.`;
     case "appointment.reminder_24h":
       return es
-        ? `Wagcast: Recordatorio: ${pets()} en ${shop} mañana, ${when()}. Detalles: ${link()}`
-        : `Wagcast: Reminder: ${pets()} at ${shop} tomorrow, ${when()}. Details: ${link()}`;
+        ? `Wagcast: Recordatorio: ${pets()} en ${shop} mañana, ${dot(when())} Detalles: ${link()}`
+        : `Wagcast: Reminder: ${pets()} at ${shop} tomorrow, ${dot(when())} Details: ${link()}`;
     case "appointment.reminder_2h":
       return es
-        ? `Wagcast: ¡Hasta pronto! ${pets()} en ${shop} hoy a ${esArticle(time())} ${time()}. Detalles: ${link()}`
-        : `Wagcast: See you soon! ${pets()} at ${shop} today at ${time()}. Details: ${link()}`;
+        ? `Wagcast: ¡Hasta pronto! ${pets()} en ${shop} hoy a ${esArticle(time())} ${dot(time())} Detalles: ${link()}`
+        : `Wagcast: See you soon! ${pets()} at ${shop} today at ${dot(time())} Details: ${link()}`;
     case "appointment.changed":
       return es
-        ? `Wagcast: Tu reserva en ${shop} cambió: ${pets()}, ${when()}.${readySentence()} Detalles: ${link()}`
-        : `Wagcast: Your booking at ${shop} changed: ${pets()}, ${when()}.${readySentence()} Details: ${link()}`;
+        ? `Wagcast: Tu reserva en ${shop} cambió: ${pets()}, ${dot(when())}${readySentence()} Detalles: ${link()}`
+        : `Wagcast: Your booking at ${shop} changed: ${pets()}, ${dot(when())}${readySentence()} Details: ${link()}`;
     case "appointment.cancelled":
       return es
-        ? `Wagcast: Se canceló tu reserva en ${shop} para ${pets()} el ${when()}.`
+        ? `Wagcast: Se canceló tu reserva en ${shop} para ${pets()} el ${dot(when())}`
         : `Wagcast: Your booking at ${shop} for ${pets()} on ${when()} was cancelled.`;
     case "visit.received":
       return es
@@ -122,8 +121,8 @@ function renderRaw(key: SmsTemplateKey, locale: Locale, v: TemplateVars): string
         : `Wagcast: ${pet()} is checked in at ${shop}. Follow the visit: ${link()}`;
     case "visit.eta_changed":
       return es
-        ? `Wagcast: ${pet()} tardará un poco más en ${shop}. Nueva hora de recogida: hacia ${esArticle(ready())} ${ready()}. ${link()}`
-        : `Wagcast: ${pet()} is taking a bit longer at ${shop}. New pickup time around ${ready()}. ${link()}`;
+        ? `Wagcast: ${pet()} tardará un poco más en ${shop}. Nueva hora de recogida: hacia ${esArticle(ready())} ${dot(ready())} ${link()}`
+        : `Wagcast: ${pet()} is taking a bit longer at ${shop}. New pickup time around ${dot(ready())} ${link()}`;
     case "visit.ready":
       return es
         ? `Wagcast: ¡${pet()} está listo para recoger en ${shop}! Mira el reporte: ${link()}`
