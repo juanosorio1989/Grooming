@@ -181,6 +181,37 @@ Details:
   or `null` (unknown, other organization, no start time); `linkFor` is the request-scoped variant
   that answers 404. `trackingUrl(webOrigin, token)` = `${webOrigin}/t/${token}`.
 
+## Reminders
+
+`apps/api/src/notifications/reminder.worker.ts` (`ReminderWorker`, in `NotificationsModule`)
+queues `appointment.reminder_24h` and `appointment.reminder_2h` rows; the sender sends them. Every
+`REMINDER_WORKER_INTERVAL_MS` (`0` = off; tests call `runOnce(now)`, which returns the rows
+inserted), one instance at a time (`pg_try_advisory_xact_lock(hashtext('notify-reminders'))`,
+one transaction for the run).
+
+It reads `BOOKED` appointments of non-deleted customers whose start (`appointmentStartsAt`) is in
+`(now, now + 24 h]` (pages of 200; the query matches a drop-off time or a segment start in that
+range, then the exact start is checked). For each kind, `reminderDue` in `reminder-window.ts`
+decides (all times in ms; `localHour` = the hour of `now` in the location's timezone):
+
+| Kind | Sent while | Only if the appointment was created before |
+|---|---|---|
+| `24h` | `[start − 24 h, start − 22 h)` | `start − 24 h` |
+| `2h` | `[start − 2 h, start − 1 h)` | `start − 3 h` |
+
+Both only while `8 ≤ localHour < 21` (08:00 to 21:00 location time). Outside its window a
+reminder is never queued late: a window that falls entirely outside those hours queues nothing
+(for example a 09:00 start never gets a 2 h reminder, its window being 07:00 to 08:00).
+
+Rows are like the dispatcher's (`QUEUED`, `SMS`, `provider` = `SMS_PROVIDER`, customer locale,
+`next_attempt_at = now`, `vars` = `shop`, `timezone`, `petNames`, `startsAt`) plus
+`vars.startsAtEpoch` (`startsAt.getTime()`, ms), no `outbox_event_id`, and
+`dedupe_key` = `reminder_<kind>:<appointmentId>:<startsAtEpoch>`, inserted with
+`createMany({ skipDuplicates: true })`. A run that finds a reminder already queued inserts
+nothing; a reschedule gives a new start, so a new key and a new reminder, and the sender drops the
+old row as `start_changed`. Consent is not checked when queueing (same as the dispatcher): the
+sender skips the row as `no_consent`. No rows are claimed, so no row locks are taken.
+
 ## Sending
 
 `apps/api/src/notifications/sender.worker.ts` (`SenderWorker`, in `NotificationsModule`) sends

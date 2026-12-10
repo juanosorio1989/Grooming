@@ -8,6 +8,7 @@ import { ENV, type Env } from "../config/env.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { VISIT_ETA_CHANGED_EVENT, VISIT_READY_EVENT } from "../visits/report-publish.js";
 import { VISIT_RECEIVED_EVENT } from "../visits/visit-events.js";
+import { appointmentVars, jsonVars } from "./notification-vars.js";
 import { isRelevant } from "./relevance.js";
 import type { SmsTemplateKey, TemplateVars } from "./templates.js";
 
@@ -184,9 +185,8 @@ export class DispatcherWorker implements OnApplicationBootstrap, OnApplicationSh
     if (!isRelevant(key, { customerDeleted: appt.customer.deletedAt !== null, appointment: { status: appt.status, startsAt } }, now)) {
       return { skip: "not relevant" };
     }
-    const petNames = appt.petVisits.map((v) => v.pet?.name).filter((n): n is string => typeof n === "string");
-    if (startsAt === null || petNames.length === 0) return { skip: "no start time or pets" };
-    const vars: TemplateVars = { shop: appt.location.name, timezone: appt.location.timezone, petNames, startsAt: startsAt.toISOString() };
+    const vars = appointmentVars(appt.location, appt.petVisits, startsAt);
+    if (vars === null) return { skip: "no start time or pets" };
     if (key !== "appointment.cancelled") {
       vars.readyAt = appt.bookingMode === "DROP_OFF" ? (appt.estimatedReadyAt?.toISOString() ?? null) : null;
     }
@@ -298,15 +298,6 @@ interface RowMeta {
   locale: string;
   appointmentId: string | null;
   customerId: string;
-}
-
-/** `vars` as stored: undefined keys dropped (JSON has no undefined). */
-function jsonVars(v: TemplateVars): Prisma.InputJsonObject {
-  const out: Record<string, Prisma.InputJsonValue | null> = {};
-  for (const [k, x] of Object.entries(v) as [string, Prisma.InputJsonValue | null | undefined][]) {
-    if (x !== undefined) out[k] = x;
-  }
-  return out;
 }
 
 function stringField(payload: unknown, name: string): string | null {
